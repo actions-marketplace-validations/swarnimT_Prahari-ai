@@ -2,12 +2,12 @@
 
 ![Prahari AI Banner](assets/banner.svg)
 
-<h3>Deterministic-First AST Blast-Radius Engine, LightGBM + SHAP Risk Scorer, and Threshold-Gated NVIDIA NIM Pytest Generator</h3>
+<h3>Hybrid Static + ML PR Blast-Radius Pipeline &amp; Sandboxed Pytest Generator</h3>
 
-[Architecture](#architecture) • [Benchmarks](#benchmarks) • [GitHub Action](#github-action) • [MCP Server](#mcp-server) • [Quickstart](#quickstart)
+[Architecture](#architecture) • [Benchmarks](#benchmarks) • [Known Limitations](#known-limitations) • [GitHub Action](#github-action) • [MCP Server](#mcp-server) • [Quickstart](#quickstart)
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![NVIDIA NIM](https://img.shields.io/badge/NVIDIA%20NIM-Surgical%20Fallback-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://build.nvidia.com/)
+[![NVIDIA NIM](https://img.shields.io/badge/NVIDIA%20NIM-Gated%20%3E%3D50%25-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![MCP Server](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20stdio-000000?style=for-the-badge)](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai)
 [![GitHub Action](https://img.shields.io/badge/GitHub%20Action-PR%20Guardian-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/prahari.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
@@ -18,17 +18,24 @@
 
 ---
 
-## Why Hybrid Beats Raw LLM Wrappers
+## Hybrid Static + ML Pipeline
 
-Most AI PR reviewers forward every diff straight to a frontier LLM—burning tokens on harmless refactors, missing cross-module callers, and occasionally generating broken tests. Prahari AI flips that model: **deterministic static analysis and classical ML handle 100% of PRs first**, waking up NVIDIA NIM **only** when regression risk crosses **70%**, and executing every generated test in a `pytest` subprocess before surfacing it.
+Prahari AI is a **Hybrid Static + ML Pipeline** for Python Pull Requests:
+1. **Static AST Call-Graph & Edge Confidence (`ast_graph.py`)**: Parses Python ASTs into a directed NetworkX graph, classifies call edges (`high` direct/imported, `medium` attribute calls, `low` dynamic `getattr`/`eval`/`exec`/`importlib`), and computes hop-by-hop upstream callers (`nx.ancestors`).
+2. **Git Churn + LightGBM & SHAP Scorer (`risk_engine.py`)**: Mines `git log --numstat` history (including 30-commit recent file churn), fuses it with AST blast radius and cyclomatic branch counts, and outputs a calibrated regression risk score (`0–100%`) with `shap.TreeExplainer` feature attributions.
+3. **Threshold-Gated NVIDIA NIM + Sandboxed Pytest Validator (`nim_agent.py`)**: When risk crosses `DEFAULT_RISK_THRESHOLD_PCT` (**50%**), invokes a single-model NVIDIA NIM call (`nvidia/nemotron-3.5-lightning-30b-a3b` or configured `NVIDIA_NIM_MODEL`), executes the generated `pytest` suite in a secret-stripped temporary sandbox (with POSIX CPU/memory limits), runs 1-shot self-heal on collection/syntax crashes, and verifies test effectiveness with an AST fault-injection mutant-kill check.
 
-| Capability | Raw LLM PR Bots | Static-Only Linters | **Prahari AI (Hybrid v2)** |
-| :--- | :--- | :--- | :--- |
-| **Cost per PR** | High (LLM invoked on every commit) | \$0 (rule-based) | **\$0 for `<70%` risk**; LLM gated to high-risk PRs |
-| **False-Positive Noise** | High (diff-only prose guesses) | Medium (style/lint noise) | **0.0% FPR** on curated benchmark (`ROC-AUC 0.96`) |
-| **Hallucinated / Broken Tests** | Unvalidated code snippets | None | **Subprocess `pytest` validated** + 1-shot self-heal |
-| **Structural Call-Graph Reach** | Blind beyond diff context | Single-file AST rules | **Transitive `nx.ancestors` graph** + edge confidence (`high`/`med`/`low`) |
-| **Explainability** | Generic natural-language text | Rule IDs | **SHAP feature breakdown** + hop-level **Mermaid** graph |
+---
+
+## Capability Comparison
+
+| Capability | Raw LLM PR Bots | Static-Only Linters | **Prahari AI (v2.1)** |
+| :--- | :---: | :---: | :---: |
+| **AST Call-Graph Blast Radius & Edge Confidence** | ❌ Diff-only context | ⚠️ Single-file rules | ✅ Transitive `nx.ancestors` + `high`/`medium`/`low` edge confidence |
+| **SHAP Score Explainability** | ❌ Uncalibrated prose | ❌ Rule IDs only | ✅ Quantitative `TreeExplainer` breakdown + hop-level table |
+| **Threshold-Gated Pytest Generation** | ❌ Runs LLM on every PR | ❌ No test synthesis | ✅ Skips `< 50%` risk (`0` tokens); invokes NIM at `>= 50%` |
+| **Subprocess Secret Sandboxing & AST Mutant-Kill Check** | ❌ Unvalidated snippets | ❌ N/A | ✅ Env-sanitized sandbox + 1-shot self-heal + AST mutant check |
+| **Native MCP Server (`/mcp` + `stdio`)** | ⚠️ Varies | ❌ Rarely | ✅ Official `FastMCP` tools, resource, and prompt |
 
 ---
 
@@ -39,9 +46,9 @@ Most AI PR reviewers forward every diff straight to a frontier LLM—burning tok
 flowchart LR
     A["Git Diff + Target Repo"] --> B["AST Call Graph + Edge Confidence<br/>(ast_graph.py)"]
     B --> C["30-Commit Git Churn + LightGBM & SHAP<br/>(risk_engine.py)"]
-    C --> D{"Risk Threshold Gate<br/>(>= 70%?)"}
-    D -->|"< 70% Risk (0 LLM Tokens)"| E["Fast Deterministic Report"]
-    D -->|">= 70% Risk"| F["NVIDIA NIM Pytest + Subprocess Self-Heal<br/>(nim_agent.py)"]
+    C --> D{"Risk Threshold Gate<br/>(>= 50%?)"}
+    D -->|"< 50% Risk (0 LLM Tokens)"| E["Fast Deterministic Report"]
+    D -->|">= 50% Risk"| F["NVIDIA NIM Pytest + Sandbox & Mutant-Kill<br/>(nim_agent.py)"]
     E --> G["Sticky PR Comment (ci_pr_check.py)<br/>& MCP Server (mcp_server.py / api.py)"]
     F --> G
 ```
@@ -50,7 +57,7 @@ flowchart LR
 
 ## Live PR Comment Preview
 
-On every Pull Request, Prahari AI posts or updates a single sticky comment containing the SHAP risk breakdown, a changed-function explainability table, a confidence-coded Mermaid blast-radius graph (`-->` for high-confidence AST calls, `-.->` for attribute/dynamic calls), and validated `pytest` edge-case tests when triggered:
+On every Pull Request, `ci_pr_check.py` posts or updates a single sticky comment containing the SHAP risk breakdown, a changed-function explainability table, a confidence-coded Mermaid blast-radius graph (`-->` for high-confidence AST calls, `-.->` for attribute/dynamic calls), and a mutation-checked `pytest` suite when `risk >= 50%`:
 
 <details>
 <summary><strong>Preview: High-Risk PR Comment Output (74.2% Risk)</strong></summary>
@@ -93,30 +100,48 @@ flowchart LR
 ```
 *Solid arrows (`-->`) = high-confidence AST calls; dashed arrows (`-.->`) = medium/low-confidence attribute or dynamic calls.*
 
+**Mutation Check:** 🟢 Killed (Catches Injected Fault)
+
 </details>
 
 ---
 
 <a id="benchmarks"></a>
-## Verified Benchmark Results
+## Benchmark & Training Data Methodology
 
-Evaluated via [`benchmark.py`](benchmark.py) (saved to [`benchmark_results.json`](benchmark_results.json)) across 10 curated multi-module PR scenarios (core signature edits, high-churn parser refactors, auth validator changes, and deep transitive callers vs. leaf/docstring/test-only edits):
+Evaluated via [`benchmark.py`](benchmark.py) (saved to [`benchmark_results.json`](benchmark_results.json)) at `DEFAULT_RISK_THRESHOLD_PCT = 50.0%` across **30 curated multi-module PR scenarios** (15 regression-inducing across signature edits, high-churn hotfixes, deep transitive callers, and `getattr` dynamic dispatch; 15 safe across leaf helpers, docstrings, type hints, and test-only diffs), compared against a **Lines-of-Code (LOC) diff-size baseline** (`lines_added + lines_deleted >= 30`):
 
-| Metric | Result |
-| :--- | :---: |
-| **Scenarios Evaluated** | `10` |
-| **Precision** | **`1.0000`** (`100%`) |
-| **Recall** | **`0.6000`** |
-| **F1-Score** | **`0.7500`** |
-| **ROC-AUC** | **`0.9600`** |
-| **False Positive Rate** | **`0.0000`** (`0%`) |
-| **Average Latency** | **`135.99 ms`** |
+| Metric | Prahari AI (`threshold=50.0%`) | LOC Diff-Size Baseline (`>= 30 lines`) |
+| :--- | :---: | :---: |
+| **Scenarios Evaluated** | `30` (`TP=11, FP=0, TN=15, FN=4`) | `30` |
+| **Precision** | **`1.0000`** | `0.3750` |
+| **Recall** | **`0.7333`** | `0.4000` |
+| **F1-Score** | **`0.8462`** | `0.3871` |
+| **ROC-AUC** | **`0.9356`** | `0.4089` (**`+0.5267` lift**) |
+| **False Positive Rate** | **`0.0000`** | `0.6667` |
+| **False Negative Rate** | **`0.2667`** | `0.6000` |
+| **Precision@5** | **`1.0000`** | `0.4000` |
+| **Average Latency** | **`107.82 ms`** | — |
 
-Run the benchmark locally (curated suite or your own Git repo):
+- **False-Negative Transparency**: On the 30 synthetic scenarios, Prahari AI had a `26.67%` false-negative rate (`4` missed regressions on lower-churn / narrower-blast-radius edits) while achieving `0.0000` false positives.
+- **Self-Repo Historical Check**: Running stratified cross-validation on this repository's `13` real commits (augmented with synthetic rows due to `< 30` commits) yields `ROC-AUC = 0.5712` vs. LOC `0.6008` (`Precision@5 = 0.6000` vs. LOC `0.8000`)—expected for a brand-new repository where most commits are initial feature additions.
+- **How LightGBM Trains**: `risk_engine.py` trains `LGBMClassifier` on local repository `git log --numstat` history using commit-message/churn heuristics (`fix`, `bug`, `hotfix`, `patch`, `error`) as **weak-supervision labels** (augmenting repositories with `< 30` commits) rather than post-merge production incident logs.
+
 ```bash
-python benchmark.py
+python benchmark.py                           # Run 30-scenario suite + self-repo check
+python benchmark.py --self-repo               # Benchmark real commits in this repo
 python benchmark.py --repo /path/to/repo --commits 50
 ```
+
+---
+
+<a id="known-limitations"></a>
+## Known Limitations
+
+1. **Python-Only AST Analysis**: Built on Python's standard `ast` module; multi-language support is out of scope for v2.
+2. **Dynamic Dispatch & Runtime Reflection**: Calls via `getattr`, `eval`, `exec`, monkey-patching, or dynamic dependency injection are flagged as low-confidence dashed edges (`-.->`) rather than statically resolved.
+3. **Heuristic Training Labels**: Commit-message keywords are weak-supervision proxies for regression risk, not ground-truth production incident telemetry.
+4. **Process-Level Sandboxing vs. Full Container Isolation**: Generated `pytest` runs in a secret-stripped temporary directory with POSIX CPU/memory limits (`RLIMIT_CPU=10s`, `RLIMIT_AS=512MB`) rather than a full Docker/gVisor microVM.
 
 ---
 
@@ -145,7 +170,7 @@ jobs:
           nvidia-api-key: ${{ secrets.NVIDIA_API_KEY }}
 ```
 
-- `NVIDIA_API_KEY` is optional: if omitted, full AST + LightGBM + SHAP analysis still runs and falls back cleanly when risk `>= 70%`.
+- `NVIDIA_API_KEY` is optional: if omitted, full AST + LightGBM + SHAP analysis still runs and uses the offline surgical test fallback when `risk >= 50%`.
 - `thollander/actions-comment-pull-request@v3` (`comment-tag: prahari-ai-report`) updates a single sticky PR comment on every push.
 
 ---
@@ -214,9 +239,9 @@ pip install -r requirements.txt
 ```bash
 python ast_graph.py .                                                       # AST call graph & #1 blast radius
 python risk_engine.py --repo .                                              # LightGBM + SHAP risk scorer
-python nim_agent.py                                                         # Threshold-gated NIM + pytest validator
+python nim_agent.py                                                         # Threshold-gated NIM + sandboxed pytest validator
 python ci_pr_check.py --repo . --base-ref origin/main --output prahari_report.md
-python benchmark.py                                                         # Historical regression benchmark
+python benchmark.py                                                         # 30-scenario + LOC baseline benchmark
 uvicorn api:app --reload                                                    # REST + /mcp Streamable HTTP gateway
 uvicorn app:app --reload                                                    # Mission Control UI (http://127.0.0.1:8000)
 ```
