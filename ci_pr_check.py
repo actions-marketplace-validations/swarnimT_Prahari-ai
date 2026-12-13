@@ -127,19 +127,20 @@ def build_markdown_report(
         warning = raw_resp.split("```", 1)[0].strip()
         pytest_code = (nim_result.get("pytest_code") or "").strip()
 
-        lines.extend(
-            [
-                "",
-                "<details>",
-                "<summary>🧪 Surgical Pytest Edge-Case Suite</summary>",
-                "",
-            ]
-        )
-        if warning:
-            lines.extend([f"> **Root-Cause Warning:** {warning}", ""])
         if pytest_code:
-            lines.extend(["```python", pytest_code, "```", ""])
-        lines.append("</details>")
+            lines.extend(
+                [
+                    "",
+                    "<details>",
+                    "<summary>🧪 Surgical Pytest Edge-Case Suite</summary>",
+                    "",
+                ]
+            )
+            if warning:
+                lines.extend([f"> **Root-Cause Warning:** {warning}", ""])
+            lines.extend(["```python", pytest_code, "```", "", "</details>"])
+        elif warning:
+            lines.extend(["", f"> **Root-Cause Warning:** {warning}"])
 
     lines.append("")
     return "\n".join(lines)
