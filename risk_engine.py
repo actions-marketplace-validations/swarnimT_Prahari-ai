@@ -49,6 +49,8 @@ FEATURE_COLUMNS = [
 MIN_REAL_COMMITS = 30
 SYNTHETIC_TARGET_ROWS = 80
 DEFAULT_MODEL_PATH = Path("prahari_lgbm.joblib")
+DEFAULT_RISK_THRESHOLD = 0.50
+DEFAULT_RISK_THRESHOLD_PCT = DEFAULT_RISK_THRESHOLD * 100.0
 
 
 def mine_git_history(repo_path: str | Path) -> list[dict[str, Any]]:
@@ -124,6 +126,55 @@ def mine_git_history(repo_path: str | Path) -> list[dict[str, Any]]:
         )
 
     return commits
+
+
+def compute_recent_file_churn(
+    repo_path: str | Path,
+    file_paths: list[str],
+    max_commits: int = 30,
+) -> dict[str, Any]:
+    """Compute recent commit touches and lines modified over the last max_commits commits."""
+    target_set = {f.strip().replace("\\", "/") for f in file_paths if f.strip()}
+    per_file: dict[str, dict[str, int]] = {
+        f: {"commits": 0, "lines_modified": 0} for f in sorted(target_set)
+    }
+    if not target_set:
+        return {"total_commit_touches": 0, "total_lines_modified": 0, "per_file": per_file}
+
+    root = Path(repo_path).resolve()
+    result = subprocess.run(
+        ["git", "log", f"-n{max_commits}", "--numstat", "--pretty=format:COMMIT|%H"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0:
+        return {"total_commit_touches": 0, "total_lines_modified": 0, "per_file": per_file}
+
+    for line in result.stdout.splitlines():
+        if line.startswith("COMMIT|") or "\t" not in line:
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        added_str, deleted_str, file_path = parts
+        norm_path = file_path.strip().replace("\\", "/")
+        if norm_path not in target_set:
+            continue
+        added = int(added_str) if added_str.isdigit() else 0
+        deleted = int(deleted_str) if deleted_str.isdigit() else 0
+        per_file[norm_path]["commits"] += 1
+        per_file[norm_path]["lines_modified"] += added + deleted
+
+    total_touches = sum(v["commits"] for v in per_file.values())
+    total_lines = sum(v["lines_modified"] for v in per_file.values())
+    return {
+        "total_commit_touches": total_touches,
+        "total_lines_modified": total_lines,
+        "per_file": per_file,
+    }
 
 
 def _compute_file_ast_metrics(repo_path: Path) -> dict[str, dict[str, Any]]:
@@ -308,12 +359,12 @@ def _format_shap_reason(feature: str, value: float, pct_delta: float) -> str:
     return f"{sign}{magnitude:.1f}% risk: {detail}"
 
 
-def explain_commit_risk(
+def explain_commit_risk_detailed(
     model: lgb.LGBMClassifier,
     sample_features: pd.DataFrame,
     top_k: int = 3,
-) -> tuple[float, list[str]]:
-    """Score a single commit row (0-100%) and return its top_k SHAP-based reasons."""
+) -> dict[str, Any]:
+    """Score a single commit row (0-100%) and return full SHAP score breakdown."""
     row_df = sample_features[FEATURE_COLUMNS].iloc[[0]]
     risk_prob = float(model.predict_proba(row_df)[0, 1]) * 100.0
 
@@ -333,23 +384,59 @@ def explain_commit_risk(
     total_shap = float(np.sum(shap_row))
     prob_shift = risk_prob - base_prob
 
-    # Scale log-odds SHAP values proportionally so reasons sum to the probability shift.
+    # Scale log-odds SHAP values proportionally so factors sum to the probability shift.
     if abs(total_shap) > 1e-9:
         scale = prob_shift / total_shap
         pct_contributions = shap_row * scale
     else:
         pct_contributions = shap_row * 10.0
 
-    ranked_indices = np.argsort(np.abs(pct_contributions))[::-1][:top_k]
+    labels = {
+        "ast_blast_radius": "AST Blast Radius",
+        "historical_file_churn": "Historical File Churn",
+        "cyclomatic_branches": "Cyclomatic Complexity",
+        "lines_added": "Lines Added",
+        "lines_deleted": "Lines Deleted",
+        "files_touched": "Files Touched",
+        "function_count": "Function Density",
+    }
+
+    ranked_indices = np.argsort(np.abs(pct_contributions))[::-1]
+    factors = [
+        {
+            "feature": FEATURE_COLUMNS[idx],
+            "label": labels.get(FEATURE_COLUMNS[idx], FEATURE_COLUMNS[idx]),
+            "value": int(round(float(row_df.iloc[0, idx]))),
+            "impact_pct": round(float(pct_contributions[idx]), 1),
+        }
+        for idx in ranked_indices
+    ]
+
     reasons = [
         _format_shap_reason(
             FEATURE_COLUMNS[idx],
             float(row_df.iloc[0, idx]),
             float(pct_contributions[idx]),
         )
-        for idx in ranked_indices
+        for idx in ranked_indices[:top_k]
     ]
-    return risk_prob, reasons
+
+    return {
+        "base_risk_pct": round(base_prob, 1),
+        "final_risk_pct": round(risk_prob, 1),
+        "reasons": reasons,
+        "factors": factors,
+    }
+
+
+def explain_commit_risk(
+    model: lgb.LGBMClassifier,
+    sample_features: pd.DataFrame,
+    top_k: int = 3,
+) -> tuple[float, list[str]]:
+    """Score a single commit row (0-100%) and return its top_k SHAP-based reasons."""
+    detailed = explain_commit_risk_detailed(model, sample_features, top_k=top_k)
+    return detailed["final_risk_pct"], detailed["reasons"]
 
 
 def train_and_score(
@@ -389,15 +476,16 @@ def train_and_score(
     joblib.dump(model, saved_path)
 
     target_sample = sample_row if sample_row is not None else X_val.iloc[[0]]
-    risk_score, reasons = explain_commit_risk(model, target_sample, top_k=3)
+    detailed = explain_commit_risk_detailed(model, target_sample, top_k=3)
 
     return {
         "model": model,
         "model_path": str(saved_path.resolve()),
         "accuracy": accuracy,
         "roc_auc": roc_auc,
-        "risk_score": risk_score,
-        "reasons": reasons,
+        "risk_score": detailed["final_risk_pct"],
+        "reasons": detailed["reasons"],
+        "score_breakdown": detailed,
     }
 
 

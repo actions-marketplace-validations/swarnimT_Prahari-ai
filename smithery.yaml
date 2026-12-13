@@ -1,0 +1,19 @@
+name: prahari-ai
+version: 1.0.0
+description: AST call-graph blast-radius analyzer and NVIDIA NIM automated pytest generator for Python pull-request regression risk.
+
+startCommand:
+  type: http
+  url: https://prahari-ai-zkxe.onrender.com/mcp
+  http:
+    endpoint: "/mcp"
+    cors:
+      origin: "*"
+  configSchema:
+    type: object
+    required: []
+    properties:
+      nvidiaApiKey:
+        type: string
+        title: NVIDIA NIM API Key
+        description: Optional NVIDIA NIM API key for surgical pytest generation when regression risk >= 70%.

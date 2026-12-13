@@ -8,6 +8,7 @@ import os
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 import networkx as nx
 
@@ -45,7 +46,8 @@ class _FileASTAnalyzer(ast.NodeVisitor):
     def __init__(self, rel_path: str) -> None:
         self.rel_path = rel_path
         self.definitions: list[str] = []
-        self.calls: list[tuple[str, str, str | None]] = []  # (caller_id, callee_name, qualifier)
+        # (caller_id, callee_name, qualifier, call_kind, dynamic_reason)
+        self.calls: list[tuple[str, str, str | None, str, str | None]] = []
         self.imports: dict[str, str] = {}  # local_alias -> module_or_symbol_hint
         self._caller_stack: list[str] = []
 
@@ -77,33 +79,63 @@ class _FileASTAnalyzer(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if self._caller_stack:
-            callee_name = _extract_callee_name(node)
-            if callee_name:
-                qualifier = (
-                    node.func.value.id
-                    if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
-                    else None
+            caller_id = self._caller_stack[-1]
+            # Detect dynamic invocations such as getattr(obj, "fn"), eval(...), exec(...), importlib.import_module(...)
+            if isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2:
+                attr_arg = node.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    self.calls.append(
+                        (caller_id, attr_arg.value, None, "dynamic", "dynamic getattr() invocation")
+                    )
+            elif isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+                self.calls.append(
+                    (caller_id, node.func.id, None, "dynamic", f"dynamic {node.func.id}() invocation")
                 )
-                self.calls.append((self._caller_stack[-1], callee_name, qualifier))
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "import_module"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "importlib"
+            ):
+                self.calls.append(
+                    (caller_id, "import_module", "importlib", "dynamic", "dynamic importlib.import_module()")
+                )
+            else:
+                callee_name = _extract_callee_name(node)
+                if callee_name:
+                    if isinstance(node.func, ast.Attribute):
+                        qualifier = node.func.value.id if isinstance(node.func.value, ast.Name) else None
+                        call_kind = "attribute"
+                    else:
+                        qualifier = None
+                        call_kind = "direct"
+                    self.calls.append((caller_id, callee_name, qualifier, call_kind, None))
         self.generic_visit(node)
+
+
+CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
 
 
 def _resolve_target(
     callee_name: str,
     qualifier: str | None,
+    call_kind: str,
+    dynamic_reason: str | None,
     caller_file: str,
     imports: dict[str, str],
     file_defs: dict[str, dict[str, str]],
     name_index: dict[str, list[str]],
-) -> str | None:
-    """Resolve a call to an internal function node ID if possible."""
-    # 1. Prefer an explicit imported module/symbol match when available.
+) -> tuple[str | None, str, str]:
+    """Resolve a call to (node_id, confidence, reason) if possible."""
+    # 1. Explicit imported module or symbol match.
     if qualifier and qualifier in imports:
         mod_path = imports[qualifier].replace(".", "/")
         for candidate in name_index.get(callee_name, []):
             candidate_file = candidate.split("::", 1)[0]
             if candidate_file.removesuffix(".py").endswith(mod_path):
-                return candidate
+                if call_kind == "dynamic":
+                    return candidate, "low", dynamic_reason or "dynamic module call"
+                return candidate, "high", "explicitly imported module call"
 
     if not qualifier and callee_name in imports:
         imported_target = imports[callee_name]
@@ -111,19 +143,37 @@ def _resolve_target(
         for candidate in name_index.get(callee_name, []):
             candidate_file = candidate.split("::", 1)[0]
             if candidate_file.removesuffix(".py").endswith(mod_part):
-                return candidate
+                if call_kind == "dynamic":
+                    return candidate, "low", dynamic_reason or "dynamic imported symbol call"
+                return candidate, "high", "explicitly imported symbol call"
 
-    # 2. Match a definition in the same file (e.g. local helper or self.method()).
+    # 2. Match a definition in the same file.
     local_match = file_defs.get(caller_file, {}).get(callee_name)
     if local_match:
-        return local_match
+        if call_kind == "dynamic":
+            return local_match, "low", dynamic_reason or "dynamic local symbol invocation"
+        if call_kind == "attribute":
+            return (
+                local_match,
+                "medium",
+                f"attribute call '{qualifier or 'expr'}.{callee_name}()' (inferred receiver)",
+            )
+        return local_match, "high", "direct local function call"
 
     # 3. Match a unique definition across the repository.
     candidates = name_index.get(callee_name, [])
     if len(candidates) == 1:
-        return candidates[0]
+        if call_kind == "dynamic":
+            return candidates[0], "low", dynamic_reason or "dynamic repository symbol invocation"
+        if call_kind == "attribute":
+            return (
+                candidates[0],
+                "medium",
+                f"attribute call '{qualifier or 'expr'}.{callee_name}()' matched to unique repo symbol",
+            )
+        return candidates[0], "high", "unique repository function call"
 
-    return None
+    return None, "low", "unresolved symbol reference"
 
 
 def build_call_graph(target_dir: str | Path) -> tuple[nx.DiGraph, int]:
@@ -162,17 +212,22 @@ def build_call_graph(target_dir: str | Path) -> tuple[nx.DiGraph, int]:
         file_defs[rel_path] = per_file
 
     for rel_path, analyzer in file_analyzers:
-        for caller_id, callee_name, qualifier in analyzer.calls:
-            target_id = _resolve_target(
+        for caller_id, callee_name, qualifier, call_kind, dyn_reason in analyzer.calls:
+            target_id, confidence, reason = _resolve_target(
                 callee_name=callee_name,
                 qualifier=qualifier,
+                call_kind=call_kind,
+                dynamic_reason=dyn_reason,
                 caller_file=rel_path,
                 imports=analyzer.imports,
                 file_defs=file_defs,
                 name_index=name_index,
             )
             if target_id and target_id != caller_id:
-                graph.add_edge(caller_id, target_id)
+                existing = graph.get_edge_data(caller_id, target_id)
+                if existing and CONFIDENCE_RANK.get(existing.get("confidence", "low"), 0) >= CONFIDENCE_RANK[confidence]:
+                    continue
+                graph.add_edge(caller_id, target_id, confidence=confidence, reason=reason)
 
     return graph, len(py_files)
 
@@ -182,6 +237,63 @@ def get_blast_radius(graph: nx.DiGraph, target_func: str) -> set[str]:
     if target_func not in graph:
         raise ValueError(f"Function '{target_func}' not found in call graph.")
     return nx.ancestors(graph, target_func)
+
+
+def get_blast_radius_details(graph: nx.DiGraph, target_func: str) -> dict[str, Any]:
+    """Return hop-by-hop upstream callers and call edges impacting target_func."""
+    if target_func not in graph:
+        raise ValueError(f"Function '{target_func}' not found in call graph.")
+
+    reversed_graph = graph.reverse(copy=False)
+    distances = nx.single_source_shortest_path_length(reversed_graph, target_func)
+    hop_depths = {node: dist for node, dist in distances.items() if dist > 0}
+
+    direct_callers = sorted(node for node, dist in hop_depths.items() if dist == 1)
+    transitive_callers = sorted(node for node, dist in hop_depths.items() if dist >= 2)
+    all_callers = sorted(hop_depths.keys())
+
+    relevant_nodes = set(all_callers) | {target_func}
+    impacted_edges = sorted(
+        (u, v)
+        for u, v in graph.edges
+        if u in relevant_nodes and v in relevant_nodes
+    )
+    edge_details = [
+        {
+            "source": u,
+            "target": v,
+            "confidence": graph.edges[u, v].get("confidence", "high"),
+            "reason": graph.edges[u, v].get("reason", "direct call"),
+        }
+        for u, v in impacted_edges
+    ]
+
+    # Classify each caller by whether it has a high-confidence path to target_func.
+    high_only_graph = nx.DiGraph(
+        (u, v)
+        for u, v in impacted_edges
+        if graph.edges[u, v].get("confidence", "high") == "high"
+    )
+    high_conf_set = (
+        nx.ancestors(high_only_graph, target_func)
+        if target_func in high_only_graph
+        else set()
+    )
+    high_confidence_callers = sorted(n for n in all_callers if n in high_conf_set)
+    uncertain_callers = sorted(n for n in all_callers if n not in high_conf_set)
+
+    return {
+        "target": target_func,
+        "direct_callers": direct_callers,
+        "transitive_callers": transitive_callers,
+        "all_callers": all_callers,
+        "high_confidence_callers": high_confidence_callers,
+        "uncertain_callers": uncertain_callers,
+        "hop_depths": hop_depths,
+        "max_depth": max(hop_depths.values(), default=0),
+        "edges": impacted_edges,
+        "edge_details": edge_details,
+    }
 
 
 def get_top_critical_nodes(graph: nx.DiGraph, top_n: int = 5) -> list[tuple[str, int]]:
