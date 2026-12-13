@@ -126,6 +126,55 @@ def mine_git_history(repo_path: str | Path) -> list[dict[str, Any]]:
     return commits
 
 
+def compute_recent_file_churn(
+    repo_path: str | Path,
+    file_paths: list[str],
+    max_commits: int = 30,
+) -> dict[str, Any]:
+    """Compute recent commit touches and lines modified over the last max_commits commits."""
+    target_set = {f.strip().replace("\\", "/") for f in file_paths if f.strip()}
+    per_file: dict[str, dict[str, int]] = {
+        f: {"commits": 0, "lines_modified": 0} for f in sorted(target_set)
+    }
+    if not target_set:
+        return {"total_commit_touches": 0, "total_lines_modified": 0, "per_file": per_file}
+
+    root = Path(repo_path).resolve()
+    result = subprocess.run(
+        ["git", "log", f"-n{max_commits}", "--numstat", "--pretty=format:COMMIT|%H"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0:
+        return {"total_commit_touches": 0, "total_lines_modified": 0, "per_file": per_file}
+
+    for line in result.stdout.splitlines():
+        if line.startswith("COMMIT|") or "\t" not in line:
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        added_str, deleted_str, file_path = parts
+        norm_path = file_path.strip().replace("\\", "/")
+        if norm_path not in target_set:
+            continue
+        added = int(added_str) if added_str.isdigit() else 0
+        deleted = int(deleted_str) if deleted_str.isdigit() else 0
+        per_file[norm_path]["commits"] += 1
+        per_file[norm_path]["lines_modified"] += added + deleted
+
+    total_touches = sum(v["commits"] for v in per_file.values())
+    total_lines = sum(v["lines_modified"] for v in per_file.values())
+    return {
+        "total_commit_touches": total_touches,
+        "total_lines_modified": total_lines,
+        "per_file": per_file,
+    }
+
+
 def _compute_file_ast_metrics(repo_path: Path) -> dict[str, dict[str, Any]]:
     """Compute per-file AST blast radius, function count, and branch count."""
     graph, _ = build_call_graph(repo_path)

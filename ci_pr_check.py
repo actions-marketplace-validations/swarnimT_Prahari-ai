@@ -9,9 +9,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ast_graph import build_call_graph, get_blast_radius_details
+from ast_graph import CONFIDENCE_RANK, build_call_graph, get_blast_radius_details
 from nim_agent import generate_surgical_pytest
-from risk_engine import BRANCH_NODE_TYPES, build_feature_dataset, train_and_score
+from risk_engine import (
+    BRANCH_NODE_TYPES,
+    build_feature_dataset,
+    compute_recent_file_churn,
+    train_and_score,
+)
 
 MAX_MERMAID_EDGES = 18
 
@@ -81,12 +86,14 @@ def _build_mermaid_blast_radius(
     direct_set: set[str],
     transitive_set: set[str],
     impacted_edges: list[tuple[str, str]],
+    edge_confidence: dict[tuple[str, str], str] | None = None,
     max_edges: int = MAX_MERMAID_EDGES,
 ) -> list[str]:
     """Build a GitHub-renderable Mermaid flowchart highlighting changed vs. impacted callers."""
     if not changed_nodes and not impacted_edges:
         return []
 
+    conf_map = edge_confidence or {}
     changed_set = set(changed_nodes)
     # Prioritize direct 1-hop edges into changed nodes before deeper transitive edges.
     ordered_edges = sorted(
@@ -125,8 +132,15 @@ def _build_mermaid_blast_radius(
         safe_label = node.replace('"', "'")
         lines.append(f'    {nid}["{safe_label}"]')
 
+    has_uncertain = False
     for u, v in shown_edges:
-        lines.append(f"    {node_ids[u]} --> {node_ids[v]}")
+        conf = conf_map.get((u, v), "high")
+        if conf in ("medium", "low"):
+            arrow = "-.->"
+            has_uncertain = True
+        else:
+            arrow = "-->"
+        lines.append(f"    {node_ids[u]} {arrow} {node_ids[v]}")
 
     changed_ids = [node_ids[n] for n in nodes_in_diagram if n in changed_set]
     direct_ids = [node_ids[n] for n in nodes_in_diagram if n in direct_set and n not in changed_set]
@@ -144,6 +158,11 @@ def _build_mermaid_blast_radius(
         lines.append(f"    class {','.join(trans_ids)} transitive;")
 
     lines.append("```")
+    if has_uncertain:
+        lines.append(
+            "*Solid arrows (`-->`) = high-confidence AST calls; "
+            "dashed arrows (`-.->`) = medium/low-confidence attribute or dynamic calls.*"
+        )
     if truncated_edges > 0:
         lines.append(
             f"*Showing {len(shown_edges)} of {len(ordered_edges)} impacted call edges "
@@ -165,7 +184,11 @@ def build_markdown_report(
     changed_nodes: list[str] | None = None,
     direct_callers: list[str] | None = None,
     transitive_callers: list[str] | None = None,
+    high_confidence_callers: list[str] | None = None,
+    uncertain_callers: list[str] | None = None,
     impacted_edges: list[tuple[str, str]] | None = None,
+    edge_confidence: dict[tuple[str, str], str] | None = None,
+    recent_churn: dict[str, Any] | None = None,
 ) -> str:
     """Render a GitHub-flavored Markdown PR review report with explainability & Mermaid graph."""
     llm_invoked = bool(nim_result.get("invoked", False))
@@ -179,6 +202,12 @@ def build_markdown_report(
 
     direct_list = direct_callers or []
     transitive_list = transitive_callers or []
+    high_conf_list = high_confidence_callers or []
+    uncertain_list = uncertain_callers or []
+
+    caller_summary = f"{len(impacted_callers)} ({len(direct_list)} direct, {len(transitive_list)} transitive)"
+    if high_conf_list or uncertain_list:
+        caller_summary += f" • `{len(high_conf_list)}` high-conf / `{len(uncertain_list)}` uncertain"
 
     lines = [
         "## 🛡️ Prahari AI — Deterministic PR Blast-Radius Report",
@@ -189,7 +218,7 @@ def build_markdown_report(
         "| :--- | :--- |",
         f"| **Regression Risk Score** | **{risk_score:.1f}%** |",
         f"| **Files Changed (`.py`)** | {len(changed_files)} |",
-        f"| **Upstream Callers Impacted** | {len(impacted_callers)} ({len(direct_list)} direct, {len(transitive_list)} transitive) |",
+        f"| **Upstream Callers Impacted** | {caller_summary} |",
         f"| **Total Analysis Latency** | {total_ms:.1f} ms |",
         f"| **LLM Tokens Used** | {llm_status} |",
         "",
@@ -209,21 +238,31 @@ def build_markdown_report(
     else:
         lines.append("- No SHAP risk drivers available.")
 
+    if recent_churn and recent_churn.get("total_commit_touches", 0) > 0:
+        lines.append(
+            f"- **Recent 30-Commit Git Churn:** `{recent_churn['total_commit_touches']}` commit touches "
+            f"(`{recent_churn['total_lines_modified']}` lines modified across changed files)"
+        )
+
     if function_breakdown:
         lines.extend(
             [
                 "",
                 "### 🔍 Changed Functions & Blast-Radius Breakdown",
                 "",
-                "| Changed Function | Direct (1-hop) | Transitive (2+ hops) | Max Depth | Blast Share | Top Impacted Callers |",
-                "| :--- | :---: | :---: | :---: | :---: | :--- |",
+                "| Changed Function | Direct (1-hop) | Transitive (2+ hops) | Max Depth | Confidence | Blast Share | Top Impacted Callers |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
             ]
         )
         for item in function_breakdown[:15]:
             top_paths = ", ".join(f"`{c}`" for c in item["top_callers"][:3]) or "—"
+            conf_label = (
+                f"{item.get('high_conf_count', item['direct_count'] + item['transitive_count'])} high"
+                + (f" / {item.get('uncertain_count', 0)} unc." if item.get("uncertain_count", 0) else "")
+            )
             lines.append(
                 f"| `{item['function_id']}` | {item['direct_count']} | {item['transitive_count']} "
-                f"| {item['max_depth']} | {item['blast_share_pct']:.1f}% | {top_paths} |"
+                f"| {item['max_depth']} | {conf_label} | {item['blast_share_pct']:.1f}% | {top_paths} |"
             )
         if len(function_breakdown) > 15:
             lines.append(f"\n*+{len(function_breakdown) - 15} additional changed functions omitted.*")
@@ -233,6 +272,7 @@ def build_markdown_report(
         direct_set=set(direct_list),
         transitive_set=set(transitive_list),
         impacted_edges=impacted_edges or [],
+        edge_confidence=edge_confidence,
     )
     if mermaid_lines:
         lines.extend(["", *mermaid_lines])
@@ -287,21 +327,34 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
 
     direct_set: set[str] = set()
     transitive_set: set[str] = set()
+    high_conf_set: set[str] = set()
+    uncertain_set: set[str] = set()
     impacted_set: set[str] = set()
     all_edges: set[tuple[str, str]] = set()
+    edge_confidence: dict[tuple[str, str], str] = {}
     per_func_details: list[dict[str, Any]] = []
 
     for node_id in changed_nodes:
         details = get_blast_radius_details(graph, node_id)
         direct_set.update(details["direct_callers"])
         transitive_set.update(details["transitive_callers"])
+        high_conf_set.update(details["high_confidence_callers"])
+        uncertain_set.update(details["uncertain_callers"])
         impacted_set.update(details["all_callers"])
         all_edges.update(details["edges"])
+        for edge_meta in details["edge_details"]:
+            key = (edge_meta["source"], edge_meta["target"])
+            conf = edge_meta["confidence"]
+            prev = edge_confidence.get(key)
+            if prev is None or CONFIDENCE_RANK[conf] > CONFIDENCE_RANK[prev]:
+                edge_confidence[key] = conf
         per_func_details.append(
             {
                 "function_id": node_id,
                 "direct_count": len(details["direct_callers"]),
                 "transitive_count": len(details["transitive_callers"]),
+                "high_conf_count": len(details["high_confidence_callers"]),
+                "uncertain_count": len(details["uncertain_callers"]),
                 "total_count": len(details["all_callers"]),
                 "max_depth": details["max_depth"],
                 "top_callers": details["direct_callers"] + details["transitive_callers"],
@@ -310,6 +363,7 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
 
     # Remove nodes that are themselves direct callers from transitive_set for clean tiering.
     transitive_set -= direct_set
+    uncertain_set -= high_conf_set
     impacted_callers = sorted(impacted_set)
 
     total_func_callers = sum(item["total_count"] for item in per_func_details)
@@ -322,6 +376,8 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
     df, _ = build_feature_dataset(repo)
     real_rows = df[~df["is_synthetic"]] if "is_synthetic" in df else df
     sample_row = (real_rows.iloc[[-1]] if not real_rows.empty else df.iloc[[0]]).copy()
+
+    recent_churn = compute_recent_file_churn(repo, changed_files, max_commits=30)
 
     if changed_files:
         added_lines, deleted_lines = _count_diff_lines(diff_text)
@@ -341,6 +397,10 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
         sample_row.iloc[0, sample_row.columns.get_loc("ast_blast_radius")] = len(impacted_callers)
         sample_row.iloc[0, sample_row.columns.get_loc("function_count")] = len(changed_nodes)
         sample_row.iloc[0, sample_row.columns.get_loc("cyclomatic_branches")] = branch_count
+        sample_row.iloc[0, sample_row.columns.get_loc("historical_file_churn")] = max(
+            int(sample_row.iloc[0]["historical_file_churn"]),
+            recent_churn["total_commit_touches"],
+        )
         if added_lines or deleted_lines:
             sample_row.iloc[0, sample_row.columns.get_loc("lines_added")] = max(added_lines, 1)
             sample_row.iloc[0, sample_row.columns.get_loc("lines_deleted")] = deleted_lines
@@ -371,7 +431,11 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
         changed_nodes=changed_nodes,
         direct_callers=sorted(direct_set),
         transitive_callers=sorted(transitive_set),
+        high_confidence_callers=sorted(high_conf_set),
+        uncertain_callers=sorted(uncertain_set),
         impacted_edges=sorted(all_edges),
+        edge_confidence=edge_confidence,
+        recent_churn=recent_churn,
     )
 
     out_file = Path(output_path)
