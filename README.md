@@ -10,6 +10,9 @@
 [![NVIDIA NIM](https://img.shields.io/badge/NVIDIA%20NIM-Surgical%20Fallback-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-REST%20%2B%20UI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+[![Prahari AI MCP connector](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai)
+
+> **Verified Glama MCP Connector:** Inspect exposed tools, resources, and prompts—or test `https://prahari-ai-zkxe.onrender.com/mcp` live online—via [Glama's MCP Inspector](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai).
 
 ---
 
