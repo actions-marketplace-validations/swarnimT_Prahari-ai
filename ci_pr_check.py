@@ -13,6 +13,7 @@ from ast_graph import CONFIDENCE_RANK, build_call_graph, get_blast_radius_detail
 from nim_agent import generate_surgical_pytest
 from risk_engine import (
     BRANCH_NODE_TYPES,
+    DEFAULT_RISK_THRESHOLD_PCT,
     build_feature_dataset,
     compute_recent_file_churn,
     train_and_score,
@@ -73,10 +74,14 @@ def _count_diff_lines(diff_text: str) -> tuple[int, int]:
     return added, deleted
 
 
-def _status_badge(risk_score: float, llm_invoked: bool) -> str:
-    if risk_score >= 70.0:
+def _status_badge(
+    risk_score: float,
+    llm_invoked: bool,
+    threshold: float = DEFAULT_RISK_THRESHOLD_PCT,
+) -> str:
+    if risk_score >= threshold:
         return "🔴 HIGH RISK — SURGICAL TESTS GENERATED" if llm_invoked else "🔴 HIGH RISK"
-    if risk_score >= 40.0:
+    if risk_score >= max(threshold - 15.0, 25.0):
         return "🟡 MODERATE RISK"
     return "🟢 LOW RISK"
 
@@ -189,10 +194,11 @@ def build_markdown_report(
     impacted_edges: list[tuple[str, str]] | None = None,
     edge_confidence: dict[tuple[str, str], str] | None = None,
     recent_churn: dict[str, Any] | None = None,
+    threshold: float = DEFAULT_RISK_THRESHOLD_PCT,
 ) -> str:
     """Render a GitHub-flavored Markdown PR review report with explainability & Mermaid graph."""
     llm_invoked = bool(nim_result.get("invoked", False))
-    badge = _status_badge(risk_score, llm_invoked)
+    badge = _status_badge(risk_score, llm_invoked, threshold=threshold)
 
     if llm_invoked:
         mode = "fallback" if nim_result.get("fallback") else "live"
@@ -312,7 +318,12 @@ def build_markdown_report(
     return "\n".join(lines)
 
 
-def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) -> dict[str, Any]:
+def run_ci_check(
+    repo_path: str | Path,
+    base_ref: str,
+    output_path: str | Path,
+    threshold: float = DEFAULT_RISK_THRESHOLD_PCT,
+) -> dict[str, Any]:
     """Execute the full deterministic + ML + NIM PR check and write Markdown output."""
     t_start = time.perf_counter()
     repo = Path(repo_path).resolve()
@@ -415,7 +426,7 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
         diff_snippet=diff_text or f"# Changed files: {', '.join(changed_files) or 'none'}",
         impacted_callers=impacted_callers,
         shap_reasons=shap_reasons,
-        threshold=70.0,
+        threshold=threshold,
     )
 
     total_ms = (time.perf_counter() - t_start) * 1000.0
@@ -436,6 +447,7 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
         impacted_edges=sorted(all_edges),
         edge_confidence=edge_confidence,
         recent_churn=recent_churn,
+        threshold=threshold,
     )
 
     out_file = Path(output_path)
@@ -456,12 +468,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", default=".", help="Path to repository (default: .)")
     parser.add_argument("--base-ref", default="origin/main", help="Base git ref (default: origin/main)")
     parser.add_argument("--output", default="prahari_report.md", help="Output Markdown path")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_RISK_THRESHOLD_PCT,
+        help=f"Risk percentage threshold for high-risk/NIM trigger (default: {DEFAULT_RISK_THRESHOLD_PCT:g}%%)",
+    )
     return parser
 
 
 def main() -> int:
     args = _build_arg_parser().parse_args()
-    summary = run_ci_check(args.repo, args.base_ref, args.output)
+    summary = run_ci_check(args.repo, args.base_ref, args.output, threshold=args.threshold)
     print(
         f"Prahari AI PR Check complete: risk={summary['risk_score']:.1f}%, "
         f"changed_py={len(summary['changed_files'])}, "

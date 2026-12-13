@@ -49,6 +49,8 @@ FEATURE_COLUMNS = [
 MIN_REAL_COMMITS = 30
 SYNTHETIC_TARGET_ROWS = 80
 DEFAULT_MODEL_PATH = Path("prahari_lgbm.joblib")
+DEFAULT_RISK_THRESHOLD = 0.50
+DEFAULT_RISK_THRESHOLD_PCT = DEFAULT_RISK_THRESHOLD * 100.0
 
 
 def mine_git_history(repo_path: str | Path) -> list[dict[str, Any]]:

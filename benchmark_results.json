@@ -1,99 +1,331 @@
 {
-  "mode": "curated_suite",
+  "mode": "curated_30_suite",
   "threshold_pct": 50.0,
-  "total_scenarios": 10,
+  "total_scenarios": 30,
   "precision": 1.0,
-  "recall": 0.6,
-  "f1_score": 0.75,
-  "roc_auc": 0.96,
+  "recall": 0.7333,
+  "f1_score": 0.8462,
+  "roc_auc": 0.9356,
   "false_positive_rate": 0.0,
-  "avg_latency_ms": 135.99,
+  "false_negative_rate": 0.2667,
+  "avg_latency_ms": 107.82,
   "confusion_matrix": {
-    "tp": 3,
+    "tp": 11,
     "fp": 0,
-    "tn": 5,
-    "fn": 2
+    "tn": 15,
+    "fn": 4
   },
+  "precision_at_5": 1.0,
+  "loc_baseline": {
+    "precision": 0.375,
+    "recall": 0.4,
+    "f1_score": 0.3871,
+    "roc_auc": 0.4089,
+    "false_positive_rate": 0.6667,
+    "false_negative_rate": 0.6,
+    "precision_at_5": 0.4,
+    "threshold_note": "LOC diff >= 30 lines (median)"
+  },
+  "roc_auc_lift_over_loc": 0.5267,
   "scenarios": [
     {
       "scenario": "Core DB signature edit (execute_query)",
       "expected_regression": true,
-      "predicted_risk_pct": 89.6,
-      "blast_radius": 5,
+      "predicted_risk_pct": 99.4,
+      "loc_diff": 12,
+      "blast_radius": 8,
       "recent_churn": 4,
-      "latency_ms": 157.07
+      "latency_ms": 132.14
+    },
+    {
+      "scenario": "Core DB default param flip (execute_query)",
+      "expected_regression": true,
+      "predicted_risk_pct": 99.4,
+      "loc_diff": 7,
+      "blast_radius": 8,
+      "recent_churn": 4,
+      "latency_ms": 89.27
     },
     {
       "scenario": "High-churn parser refactor (parse_payload)",
       "expected_regression": true,
-      "predicted_risk_pct": 96.8,
+      "predicted_risk_pct": 62.7,
+      "loc_diff": 44,
       "blast_radius": 3,
       "recent_churn": 4,
-      "latency_ms": 168.26
+      "latency_ms": 105.52
+    },
+    {
+      "scenario": "Parser delimiter edge-case change",
+      "expected_regression": true,
+      "predicted_risk_pct": 97.5,
+      "loc_diff": 8,
+      "blast_radius": 3,
+      "recent_churn": 4,
+      "latency_ms": 105.33
     },
     {
       "scenario": "Auth token validator change (verify_token)",
       "expected_regression": true,
-      "predicted_risk_pct": 5.0,
+      "predicted_risk_pct": 34.1,
+      "loc_diff": 17,
+      "blast_radius": 3,
+      "recent_churn": 3,
+      "latency_ms": 103.06
+    },
+    {
+      "scenario": "Auth fallback short-circuit bug",
+      "expected_regression": true,
+      "predicted_risk_pct": 86.1,
+      "loc_diff": 8,
+      "blast_radius": 3,
+      "recent_churn": 3,
+      "latency_ms": 124.86
+    },
+    {
+      "scenario": "Cache key lookup change (get_cached)",
+      "expected_regression": true,
+      "predicted_risk_pct": 81.9,
+      "loc_diff": 16,
+      "blast_radius": 5,
+      "recent_churn": 2,
+      "latency_ms": 109.62
+    },
+    {
+      "scenario": "Dynamic dispatch getattr target change",
+      "expected_regression": true,
+      "predicted_risk_pct": 90.9,
+      "loc_diff": 10,
       "blast_radius": 3,
       "recent_churn": 2,
-      "latency_ms": 113.82
+      "latency_ms": 118.98
     },
     {
       "scenario": "Core service orchestrator edit (process_order)",
       "expected_regression": true,
-      "predicted_risk_pct": 9.4,
+      "predicted_risk_pct": 2.0,
+      "loc_diff": 33,
       "blast_radius": 2,
       "recent_churn": 2,
-      "latency_ms": 103.74
+      "latency_ms": 114.65
+    },
+    {
+      "scenario": "Queue worker validation edit (enqueue_job)",
+      "expected_regression": true,
+      "predicted_risk_pct": 3.5,
+      "loc_diff": 13,
+      "blast_radius": 2,
+      "recent_churn": 2,
+      "latency_ms": 97.85
     },
     {
       "scenario": "Multi-file DB + Auth schema change",
       "expected_regression": true,
-      "predicted_risk_pct": 90.2,
+      "predicted_risk_pct": 99.8,
+      "loc_diff": 58,
+      "blast_radius": 8,
+      "recent_churn": 7,
+      "latency_ms": 100.35
+    },
+    {
+      "scenario": "Multi-file Cache + Router invalidation edit",
+      "expected_regression": true,
+      "predicted_risk_pct": 97.2,
+      "loc_diff": 38,
       "blast_radius": 5,
+      "recent_churn": 4,
+      "latency_ms": 104.53
+    },
+    {
+      "scenario": "Deep transitive worker + queue edit",
+      "expected_regression": true,
+      "predicted_risk_pct": 2.2,
+      "loc_diff": 27,
+      "blast_radius": 2,
+      "recent_churn": 3,
+      "latency_ms": 113.08
+    },
+    {
+      "scenario": "Service + Parser contract change",
+      "expected_regression": true,
+      "predicted_risk_pct": 99.4,
+      "loc_diff": 46,
+      "blast_radius": 3,
       "recent_churn": 6,
-      "latency_ms": 102.29
+      "latency_ms": 103.46
+    },
+    {
+      "scenario": "DB + Cache + Service transaction edit",
+      "expected_regression": true,
+      "predicted_risk_pct": 99.3,
+      "loc_diff": 77,
+      "blast_radius": 8,
+      "recent_churn": 8,
+      "latency_ms": 107.7
     },
     {
       "scenario": "Leaf helper formatting tweak (format_timestamp)",
       "expected_regression": false,
-      "predicted_risk_pct": 3.5,
+      "predicted_risk_pct": 1.2,
+      "loc_diff": 6,
       "blast_radius": 0,
       "recent_churn": 2,
-      "latency_ms": 96.09
+      "latency_ms": 116.48
     },
     {
-      "scenario": "Docstring-only update in utils.py",
+      "scenario": "Large docstring expansion in utils.py",
       "expected_regression": false,
-      "predicted_risk_pct": 3.5,
+      "predicted_risk_pct": 0.8,
+      "loc_diff": 55,
       "blast_radius": 0,
       "recent_churn": 2,
-      "latency_ms": 97.49
+      "latency_ms": 108.23
     },
     {
-      "scenario": "Test-only addition in tests/test_app.py",
+      "scenario": "Test-only suite expansion in test_app.py",
       "expected_regression": false,
-      "predicted_risk_pct": 1.3,
+      "predicted_risk_pct": 0.5,
+      "loc_diff": 65,
       "blast_radius": 0,
       "recent_churn": 2,
-      "latency_ms": 111.78
+      "latency_ms": 114.05
     },
     {
       "scenario": "Isolated CLI banner string tweak",
       "expected_regression": false,
-      "predicted_risk_pct": 3.5,
+      "predicted_risk_pct": 1.2,
+      "loc_diff": 4,
       "blast_radius": 0,
       "recent_churn": 2,
-      "latency_ms": 211.21
+      "latency_ms": 101.78
     },
     {
-      "scenario": "Leaf worker batch log tweak",
+      "scenario": "Leaf label sanitizer refactor (sanitize_label)",
       "expected_regression": false,
-      "predicted_risk_pct": 6.6,
+      "predicted_risk_pct": 0.7,
+      "loc_diff": 30,
       "blast_radius": 0,
       "recent_churn": 2,
-      "latency_ms": 198.18
+      "latency_ms": 109.49
+    },
+    {
+      "scenario": "Metrics latency formatter unit tweak",
+      "expected_regression": false,
+      "predicted_risk_pct": 6.2,
+      "loc_diff": 7,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 106.01
+    },
+    {
+      "scenario": "Large parametrized test additions",
+      "expected_regression": false,
+      "predicted_risk_pct": 0.5,
+      "loc_diff": 75,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 112.59
+    },
+    {
+      "scenario": "Metrics docstring & type-hint annotations",
+      "expected_regression": false,
+      "predicted_risk_pct": 2.1,
+      "loc_diff": 28,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 113.25
+    },
+    {
+      "scenario": "Utils type annotations & comments",
+      "expected_regression": false,
+      "predicted_risk_pct": 0.5,
+      "loc_diff": 38,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 104.01
+    },
+    {
+      "scenario": "Test fixture cleanup in test_app.py",
+      "expected_regression": false,
+      "predicted_risk_pct": 1.1,
+      "loc_diff": 30,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 104.65
+    },
+    {
+      "scenario": "Multi-file utils + metrics formatting",
+      "expected_regression": false,
+      "predicted_risk_pct": 42.8,
+      "loc_diff": 40,
+      "blast_radius": 0,
+      "recent_churn": 4,
+      "latency_ms": 102.9
+    },
+    {
+      "scenario": "Multi-file utils + tests documentation",
+      "expected_regression": false,
+      "predicted_risk_pct": 39.9,
+      "loc_diff": 56,
+      "blast_radius": 0,
+      "recent_churn": 4,
+      "latency_ms": 104.07
+    },
+    {
+      "scenario": "Standalone help banner localization",
+      "expected_regression": false,
+      "predicted_risk_pct": 0.8,
+      "loc_diff": 50,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 105.47
+    },
+    {
+      "scenario": "Test-only regression assertion additions",
+      "expected_regression": false,
+      "predicted_risk_pct": 0.5,
+      "loc_diff": 42,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 102.9
+    },
+    {
+      "scenario": "Metrics constant formatting update",
+      "expected_regression": false,
+      "predicted_risk_pct": 3.5,
+      "loc_diff": 14,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 98.25
     }
-  ]
+  ],
+  "self_repo_comparison": {
+    "mode": "repo_history_cv",
+    "repo_path": "C:\\Users\\thakr\\python\\projects\\prahari-ai",
+    "real_commits_mined": 13,
+    "threshold_pct": 50.0,
+    "total_scenarios": 50,
+    "precision": 0.6111,
+    "recall": 0.44,
+    "f1_score": 0.5116,
+    "roc_auc": 0.5712,
+    "false_positive_rate": 0.28,
+    "false_negative_rate": 0.56,
+    "avg_latency_ms": 3.23,
+    "confusion_matrix": {
+      "tp": 11,
+      "fp": 7,
+      "tn": 18,
+      "fn": 14
+    },
+    "precision_at_5": 0.6,
+    "loc_baseline": {
+      "roc_auc": 0.6008,
+      "precision_at_5": 0.8,
+      "precision": 0.56,
+      "recall": 0.56,
+      "f1_score": 0.56
+    },
+    "roc_auc_lift_over_loc": -0.0296
+  }
 }
