@@ -1,0 +1,99 @@
+{
+  "mode": "curated_suite",
+  "threshold_pct": 50.0,
+  "total_scenarios": 10,
+  "precision": 1.0,
+  "recall": 0.6,
+  "f1_score": 0.75,
+  "roc_auc": 0.96,
+  "false_positive_rate": 0.0,
+  "avg_latency_ms": 135.99,
+  "confusion_matrix": {
+    "tp": 3,
+    "fp": 0,
+    "tn": 5,
+    "fn": 2
+  },
+  "scenarios": [
+    {
+      "scenario": "Core DB signature edit (execute_query)",
+      "expected_regression": true,
+      "predicted_risk_pct": 89.6,
+      "blast_radius": 5,
+      "recent_churn": 4,
+      "latency_ms": 157.07
+    },
+    {
+      "scenario": "High-churn parser refactor (parse_payload)",
+      "expected_regression": true,
+      "predicted_risk_pct": 96.8,
+      "blast_radius": 3,
+      "recent_churn": 4,
+      "latency_ms": 168.26
+    },
+    {
+      "scenario": "Auth token validator change (verify_token)",
+      "expected_regression": true,
+      "predicted_risk_pct": 5.0,
+      "blast_radius": 3,
+      "recent_churn": 2,
+      "latency_ms": 113.82
+    },
+    {
+      "scenario": "Core service orchestrator edit (process_order)",
+      "expected_regression": true,
+      "predicted_risk_pct": 9.4,
+      "blast_radius": 2,
+      "recent_churn": 2,
+      "latency_ms": 103.74
+    },
+    {
+      "scenario": "Multi-file DB + Auth schema change",
+      "expected_regression": true,
+      "predicted_risk_pct": 90.2,
+      "blast_radius": 5,
+      "recent_churn": 6,
+      "latency_ms": 102.29
+    },
+    {
+      "scenario": "Leaf helper formatting tweak (format_timestamp)",
+      "expected_regression": false,
+      "predicted_risk_pct": 3.5,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 96.09
+    },
+    {
+      "scenario": "Docstring-only update in utils.py",
+      "expected_regression": false,
+      "predicted_risk_pct": 3.5,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 97.49
+    },
+    {
+      "scenario": "Test-only addition in tests/test_app.py",
+      "expected_regression": false,
+      "predicted_risk_pct": 1.3,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 111.78
+    },
+    {
+      "scenario": "Isolated CLI banner string tweak",
+      "expected_regression": false,
+      "predicted_risk_pct": 3.5,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 211.21
+    },
+    {
+      "scenario": "Leaf worker batch log tweak",
+      "expected_regression": false,
+      "predicted_risk_pct": 6.6,
+      "blast_radius": 0,
+      "recent_churn": 2,
+      "latency_ms": 198.18
+    }
+  ]
+}
