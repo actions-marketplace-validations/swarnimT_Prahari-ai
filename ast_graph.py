@@ -8,6 +8,7 @@ import os
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 import networkx as nx
 
@@ -182,6 +183,37 @@ def get_blast_radius(graph: nx.DiGraph, target_func: str) -> set[str]:
     if target_func not in graph:
         raise ValueError(f"Function '{target_func}' not found in call graph.")
     return nx.ancestors(graph, target_func)
+
+
+def get_blast_radius_details(graph: nx.DiGraph, target_func: str) -> dict[str, Any]:
+    """Return hop-by-hop upstream callers and call edges impacting target_func."""
+    if target_func not in graph:
+        raise ValueError(f"Function '{target_func}' not found in call graph.")
+
+    reversed_graph = graph.reverse(copy=False)
+    distances = nx.single_source_shortest_path_length(reversed_graph, target_func)
+    hop_depths = {node: dist for node, dist in distances.items() if dist > 0}
+
+    direct_callers = sorted(node for node, dist in hop_depths.items() if dist == 1)
+    transitive_callers = sorted(node for node, dist in hop_depths.items() if dist >= 2)
+    all_callers = sorted(hop_depths.keys())
+
+    relevant_nodes = set(all_callers) | {target_func}
+    impacted_edges = sorted(
+        (u, v)
+        for u, v in graph.edges
+        if u in relevant_nodes and v in relevant_nodes
+    )
+
+    return {
+        "target": target_func,
+        "direct_callers": direct_callers,
+        "transitive_callers": transitive_callers,
+        "all_callers": all_callers,
+        "hop_depths": hop_depths,
+        "max_depth": max(hop_depths.values(), default=0),
+        "edges": impacted_edges,
+    }
 
 
 def get_top_critical_nodes(graph: nx.DiGraph, top_n: int = 5) -> list[tuple[str, int]]:

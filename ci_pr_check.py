@@ -7,10 +7,13 @@ import ast
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
-from ast_graph import build_call_graph, get_blast_radius
+from ast_graph import build_call_graph, get_blast_radius_details
 from nim_agent import generate_surgical_pytest
 from risk_engine import BRANCH_NODE_TYPES, build_feature_dataset, train_and_score
+
+MAX_MERMAID_EDGES = 18
 
 
 def _run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -73,15 +76,98 @@ def _status_badge(risk_score: float, llm_invoked: bool) -> str:
     return "🟢 LOW RISK"
 
 
+def _build_mermaid_blast_radius(
+    changed_nodes: list[str],
+    direct_set: set[str],
+    transitive_set: set[str],
+    impacted_edges: list[tuple[str, str]],
+    max_edges: int = MAX_MERMAID_EDGES,
+) -> list[str]:
+    """Build a GitHub-renderable Mermaid flowchart highlighting changed vs. impacted callers."""
+    if not changed_nodes and not impacted_edges:
+        return []
+
+    changed_set = set(changed_nodes)
+    # Prioritize direct 1-hop edges into changed nodes before deeper transitive edges.
+    ordered_edges = sorted(
+        impacted_edges,
+        key=lambda e: (0 if e[1] in changed_set else 1, e[0], e[1]),
+    )
+    shown_edges = ordered_edges[:max_edges]
+    truncated_edges = len(ordered_edges) - len(shown_edges)
+
+    nodes_in_diagram: list[str] = []
+    seen: set[str] = set()
+    for u, v in shown_edges:
+        for node in (u, v):
+            if node not in seen:
+                seen.add(node)
+                nodes_in_diagram.append(node)
+    for node in changed_nodes:
+        if node not in seen:
+            seen.add(node)
+            nodes_in_diagram.append(node)
+
+    node_ids = {node: f"N{idx}" for idx, node in enumerate(nodes_in_diagram)}
+
+    lines = [
+        "### 🕸️ Blast-Radius Call Graph",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "    classDef changed fill:#DC2626,stroke:#FCA5A5,color:#FFFFFF,stroke-width:2px;",
+        "    classDef direct fill:#F59E0B,stroke:#FDE68A,color:#111827,stroke-width:1.5px;",
+        "    classDef transitive fill:#3B82F6,stroke:#93C5FD,color:#FFFFFF,stroke-width:1px;",
+    ]
+
+    for node in nodes_in_diagram:
+        nid = node_ids[node]
+        safe_label = node.replace('"', "'")
+        lines.append(f'    {nid}["{safe_label}"]')
+
+    for u, v in shown_edges:
+        lines.append(f"    {node_ids[u]} --> {node_ids[v]}")
+
+    changed_ids = [node_ids[n] for n in nodes_in_diagram if n in changed_set]
+    direct_ids = [node_ids[n] for n in nodes_in_diagram if n in direct_set and n not in changed_set]
+    trans_ids = [
+        node_ids[n]
+        for n in nodes_in_diagram
+        if n in transitive_set and n not in changed_set and n not in direct_set
+    ]
+
+    if changed_ids:
+        lines.append(f"    class {','.join(changed_ids)} changed;")
+    if direct_ids:
+        lines.append(f"    class {','.join(direct_ids)} direct;")
+    if trans_ids:
+        lines.append(f"    class {','.join(trans_ids)} transitive;")
+
+    lines.append("```")
+    if truncated_edges > 0:
+        lines.append(
+            f"*Showing {len(shown_edges)} of {len(ordered_edges)} impacted call edges "
+            f"(+{truncated_edges} additional edges omitted for readability).*"
+        )
+    return lines
+
+
 def build_markdown_report(
     risk_score: float,
     changed_files: list[str],
     impacted_callers: list[str],
     shap_reasons: list[str],
     total_ms: float,
-    nim_result: dict,
+    nim_result: dict[str, Any],
+    *,
+    score_breakdown: dict[str, Any] | None = None,
+    function_breakdown: list[dict[str, Any]] | None = None,
+    changed_nodes: list[str] | None = None,
+    direct_callers: list[str] | None = None,
+    transitive_callers: list[str] | None = None,
+    impacted_edges: list[tuple[str, str]] | None = None,
 ) -> str:
-    """Render a GitHub-flavored Markdown PR review report."""
+    """Render a GitHub-flavored Markdown PR review report with explainability & Mermaid graph."""
     llm_invoked = bool(nim_result.get("invoked", False))
     badge = _status_badge(risk_score, llm_invoked)
 
@@ -90,6 +176,9 @@ def build_markdown_report(
         llm_status = f"Invoked `{nim_result.get('model', 'NVIDIA NIM')}` ({mode})"
     else:
         llm_status = "0 tokens (NVIDIA NIM sleeping)"
+
+    direct_list = direct_callers or []
+    transitive_list = transitive_callers or []
 
     lines = [
         "## 🛡️ Prahari AI — Deterministic PR Blast-Radius Report",
@@ -100,23 +189,60 @@ def build_markdown_report(
         "| :--- | :--- |",
         f"| **Regression Risk Score** | **{risk_score:.1f}%** |",
         f"| **Files Changed (`.py`)** | {len(changed_files)} |",
-        f"| **Upstream Callers Impacted** | {len(impacted_callers)} |",
+        f"| **Upstream Callers Impacted** | {len(impacted_callers)} ({len(direct_list)} direct, {len(transitive_list)} transitive) |",
         f"| **Total Analysis Latency** | {total_ms:.1f} ms |",
         f"| **LLM Tokens Used** | {llm_status} |",
         "",
-        "### 📊 Top SHAP Risk Drivers",
+        "### 📊 Risk-Score Explainability (SHAP Breakdown)",
     ]
 
-    if shap_reasons:
+    if score_breakdown:
+        base_pct = score_breakdown.get("base_risk_pct", 0.0)
+        lines.append(f"- **Base Model Risk:** `{base_pct:.1f}%` → **Final Score:** `{risk_score:.1f}%`")
+        for factor in score_breakdown.get("factors", [])[:5]:
+            sign = "+" if factor["impact_pct"] >= 0 else ""
+            lines.append(
+                f"- **{factor['label']}** (`{factor['value']}`): `{sign}{factor['impact_pct']:.1f}%`"
+            )
+    elif shap_reasons:
         lines.extend(f"- {reason}" for reason in shap_reasons)
     else:
         lines.append("- No SHAP risk drivers available.")
+
+    if function_breakdown:
+        lines.extend(
+            [
+                "",
+                "### 🔍 Changed Functions & Blast-Radius Breakdown",
+                "",
+                "| Changed Function | Direct (1-hop) | Transitive (2+ hops) | Max Depth | Blast Share | Top Impacted Callers |",
+                "| :--- | :---: | :---: | :---: | :---: | :--- |",
+            ]
+        )
+        for item in function_breakdown[:15]:
+            top_paths = ", ".join(f"`{c}`" for c in item["top_callers"][:3]) or "—"
+            lines.append(
+                f"| `{item['function_id']}` | {item['direct_count']} | {item['transitive_count']} "
+                f"| {item['max_depth']} | {item['blast_share_pct']:.1f}% | {top_paths} |"
+            )
+        if len(function_breakdown) > 15:
+            lines.append(f"\n*+{len(function_breakdown) - 15} additional changed functions omitted.*")
+
+    mermaid_lines = _build_mermaid_blast_radius(
+        changed_nodes=changed_nodes or [],
+        direct_set=set(direct_list),
+        transitive_set=set(transitive_list),
+        impacted_edges=impacted_edges or [],
+    )
+    if mermaid_lines:
+        lines.extend(["", *mermaid_lines])
 
     lines.append("")
     lines.append(f"### 🎯 Impacted Upstream Callers ({len(impacted_callers)})")
     if impacted_callers:
         for caller in impacted_callers[:25]:
-            lines.append(f"- `{caller}`")
+            hop_tag = "1-hop" if caller in set(direct_list) else "transitive"
+            lines.append(f"- `{caller}` *({hop_tag})*")
         if len(impacted_callers) > 25:
             lines.append(f"- *...and {len(impacted_callers) - 25} more callers*")
     else:
@@ -146,7 +272,7 @@ def build_markdown_report(
     return "\n".join(lines)
 
 
-def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) -> dict:
+def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) -> dict[str, Any]:
     """Execute the full deterministic + ML + NIM PR check and write Markdown output."""
     t_start = time.perf_counter()
     repo = Path(repo_path).resolve()
@@ -155,13 +281,43 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
     graph, _ = build_call_graph(repo)
 
     changed_set = set(changed_files)
-    changed_nodes = [
+    changed_nodes = sorted(
         node_id for node_id in graph.nodes if node_id.split("::", 1)[0] in changed_set
-    ]
+    )
+
+    direct_set: set[str] = set()
+    transitive_set: set[str] = set()
     impacted_set: set[str] = set()
+    all_edges: set[tuple[str, str]] = set()
+    per_func_details: list[dict[str, Any]] = []
+
     for node_id in changed_nodes:
-        impacted_set.update(get_blast_radius(graph, node_id))
+        details = get_blast_radius_details(graph, node_id)
+        direct_set.update(details["direct_callers"])
+        transitive_set.update(details["transitive_callers"])
+        impacted_set.update(details["all_callers"])
+        all_edges.update(details["edges"])
+        per_func_details.append(
+            {
+                "function_id": node_id,
+                "direct_count": len(details["direct_callers"]),
+                "transitive_count": len(details["transitive_callers"]),
+                "total_count": len(details["all_callers"]),
+                "max_depth": details["max_depth"],
+                "top_callers": details["direct_callers"] + details["transitive_callers"],
+            }
+        )
+
+    # Remove nodes that are themselves direct callers from transitive_set for clean tiering.
+    transitive_set -= direct_set
     impacted_callers = sorted(impacted_set)
+
+    total_func_callers = sum(item["total_count"] for item in per_func_details)
+    for item in per_func_details:
+        item["blast_share_pct"] = (
+            (item["total_count"] / total_func_callers) * 100.0 if total_func_callers > 0 else 0.0
+        )
+    per_func_details.sort(key=lambda x: (-x["total_count"], x["function_id"]))
 
     df, _ = build_feature_dataset(repo)
     real_rows = df[~df["is_synthetic"]] if "is_synthetic" in df else df
@@ -192,6 +348,7 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
     ml_results = train_and_score(df, sample_row=sample_row)
     risk_score = float(ml_results["risk_score"])
     shap_reasons: list[str] = ml_results["reasons"]
+    score_breakdown: dict[str, Any] = ml_results.get("score_breakdown", {})
 
     nim_result = generate_surgical_pytest(
         risk_score=risk_score,
@@ -209,6 +366,12 @@ def run_ci_check(repo_path: str | Path, base_ref: str, output_path: str | Path) 
         shap_reasons=shap_reasons,
         total_ms=total_ms,
         nim_result=nim_result,
+        score_breakdown=score_breakdown,
+        function_breakdown=per_func_details,
+        changed_nodes=changed_nodes,
+        direct_callers=sorted(direct_set),
+        transitive_callers=sorted(transitive_set),
+        impacted_edges=sorted(all_edges),
     )
 
     out_file = Path(output_path)
