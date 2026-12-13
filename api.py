@@ -161,7 +161,7 @@ def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
     }
 
 
-app.mount("/mcp", mcp.streamable_http_app())
+app.mount("/", mcp.streamable_http_app())
 
 
 if __name__ == "__main__":

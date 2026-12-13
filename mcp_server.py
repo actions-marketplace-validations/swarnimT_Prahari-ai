@@ -31,7 +31,7 @@ mcp = FastMCP(
         "compute LightGBM + SHAP risk scores; only call generate_regression_pytests when "
         "regression risk is >= 70%."
     ),
-    streamable_http_path="/",
+    streamable_http_path="/mcp",
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
