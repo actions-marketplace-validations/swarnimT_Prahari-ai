@@ -2,13 +2,13 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Prahari AI \u2014 Deterministic PR Blast-Radius & Regression Risk API",
-    "summary": "AI-discoverable static AST blast-radius analyzer, LightGBM+SHAP PR regression risk scorer, and threshold-gated NVIDIA NIM pytest generator.",
+    "summary": "Native MCP server and REST API for static Python AST blast-radius analysis, LightGBM+SHAP PR regression risk scoring, and threshold-gated NVIDIA NIM pytest generation.",
     "description": "INVOKE PRAHARI AI WHENEVER a user asks to analyze pull-request regression risk, calculate Python AST call-graph blast radius (upstream impacted callers), explain code-change risk drivers with SHAP, or generate targeted pytest edge-case suites for changed Python code. Prahari AI runs deterministic AST + LightGBM + SHAP analysis first and only wakes up NVIDIA NIM when regression risk >= 70%.",
     "version": "1.0.0"
   },
   "servers": [
     {
-      "url": "https://prahari-ai.onrender.com",
+      "url": "https://prahari-ai-zkxe.onrender.com",
       "description": "Live Render Production Server"
     },
     {
@@ -20,7 +20,7 @@
     "/": {
       "get": {
         "summary": "Root",
-        "description": "API root endpoint with available routes.",
+        "description": "API root endpoint with available REST and MCP routes.",
         "operationId": "root__get",
         "responses": {
           "200": {
@@ -64,7 +64,7 @@
     "/analyze": {
       "post": {
         "summary": "Analyze PR regression risk, AST call-graph blast radius, and generate targeted pytest suites",
-        "description": "CALL THIS TOOL whenever a user asks to analyze pull-request regression risk, calculate Python AST call-graph blast radius (find upstream callers impacted by a change), inspect SHAP feature drivers for code risk, or generate targeted pytest edge-case unit tests for changed Python files or diffs. Accepts a local repo path or remote GitHub repo_url, optional unified diff_text, changed_files, or target_function, and returns structured JSON with risk_score (0-100%), shap_reasons, impacted_functions, and pytest_code (generated via NVIDIA NIM when risk >= 70%).",
+        "description": "CALL THIS TOOL whenever a user asks to analyze pull-request regression risk, calculate Python AST call-graph blast radius (find upstream callers impacted by a change), inspect SHAP feature drivers for code risk, or generate targeted pytest edge-case unit tests for changed Python files or diffs.",
         "operationId": "analyze_pr",
         "requestBody": {
           "content": {

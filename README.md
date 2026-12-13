@@ -1,161 +1,174 @@
-# MCP Registry
+# 🛡️ Prahari AI — Native MCP Server for PR Blast-Radius & Regression Risk
 
-The MCP registry provides MCP clients with a list of MCP servers, like an app store for MCP servers.
+> **Deterministic-First, Surgical LLM Fallback.**  
+> Prahari AI is a native **Model Context Protocol (MCP)** server that maps Python call-graph blast radii with static AST analysis, scores pull-request regression risk with LightGBM + SHAP in milliseconds, and wakes up NVIDIA NIM **only** when risk crosses **70%**.
 
-[**📤 Publish my MCP server**](docs/modelcontextprotocol-io/quickstart.mdx) | [**⚡️ Live API docs**](https://registry.modelcontextprotocol.io/docs) | [**👀 Ecosystem vision**](docs/design/ecosystem-vision.md) | 📖 **[Full documentation](./docs)**
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![MCP Server](https://img.shields.io/badge/MCP-Official%20SDK-000000?style=for-the-badge)](https://modelcontextprotocol.io/)
+[![LightGBM](https://img.shields.io/badge/LightGBM-4.3%2B-02569B?style=for-the-badge)](https://lightgbm.readthedocs.io/)
+[![SHAP](https://img.shields.io/badge/SHAP-Explainable%20AI-FF0051?style=for-the-badge)](https://shap.readthedocs.io/)
+[![NVIDIA NIM](https://img.shields.io/badge/NVIDIA%20NIM-Surgical%20Fallback-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://build.nvidia.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-REST%20%2B%20UI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
-## Development Status
+---
 
-**2025-10-24 update**: The Registry API has entered an **API freeze (v0.1)** 🎉. For the next month or more, the API will remain stable with no breaking changes, allowing integrators to confidently implement support. This freeze applies to v0.1 while development continues on v0. We'll use this period to validate the API in real-world integrations and gather feedback to shape v1 for general availability. Thank you to everyone for your contributions and patience—your involvement has been key to getting us here!
+## Exposed MCP Capabilities (`mcp_server.py`)
 
-**2025-09-08 update**: The registry has launched in preview 🎉 ([announcement blog post](https://blog.modelcontextprotocol.io/posts/2025-09-08-mcp-registry-preview/)). While the system is now more stable, this is still a preview release and breaking changes or data resets may occur. A general availability (GA) release will follow later. We'd love your feedback in [GitHub discussions](https://github.com/modelcontextprotocol/registry/discussions/new?category=ideas) or in the [#registry-dev Discord](https://discord.com/channels/1358869848138059966/1369487942862504016) ([joining details here](https://modelcontextprotocol.io/community/communication)).
+### Tools (`tools/list`)
+| Tool | Purpose | Key Parameters |
+| :--- | :--- | :--- |
+| **`analyze_pr_regression_risk`** | Builds the Python AST call graph (`ast_graph.py`), computes transitive upstream callers (`nx.ancestors`), and scores LightGBM + SHAP regression risk (`0–100%`). | `repo_url` (local path or GitHub URL), `changed_files`, `diff_text`, `target_function` |
+| **`generate_regression_pytests`** | Threshold-gated NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) agent that skips `< 70%` risk in `<1ms` (`0` tokens) and generates targeted `pytest` edge-case suites for `>= 70%` risk. | `risk_score`, `diff_snippet`, `impacted_callers`, `shap_reasons`, `threshold`, `nvidia_api_key`, `model` |
 
-Registry Working Group:
-- **Radoslav (Rado) Dimitrov** (Stacklok) [@rdimitrov](https://github.com/rdimitrov) - WG Lead
-- **Tadas Antanavicius** (PulseMCP) [@tadasant](https://github.com/tadasant)
-- **Bob Dickinson** (TeamSpark) [@BobDickinson](https://github.com/BobDickinson)
-- **Preeti (Pree) Dewani** (Ravenmail) [@pree-dew](https://github.com/pree-dew)
+### Resources (`resources/list`)
+- **`prahari://docs/architecture`**: Returns Prahari AI's 3-stage deterministic-first architecture specification.
 
-## Contributing
+### Prompts (`prompts/list`)
+- **`pr_risk_review_prompt`**: Structured PR review workflow prompt guiding agents to run `analyze_pr_regression_risk` first and gate `generate_regression_pytests` at `>= 70%` risk.
 
-We use multiple channels for collaboration - see [modelcontextprotocol.io/community/communication](https://modelcontextprotocol.io/community/communication).
+---
 
-Often (but not always) ideas flow through this pipeline:
+## Connect to the MCP Server
 
-- **[Discord](https://modelcontextprotocol.io/community/communication)** - Real-time community discussions
-- **[Discussions](https://github.com/modelcontextprotocol/registry/discussions)** - Propose and discuss product/technical requirements
-- **[Issues](https://github.com/modelcontextprotocol/registry/issues)** - Track well-scoped technical work  
-- **[Pull Requests](https://github.com/modelcontextprotocol/registry/pulls)** - Contribute work towards issues
+### 1. Remote Streamable HTTP (Gemini CLI & Hosted Agents)
+- **Live Remote MCP Endpoint:** `https://prahari-ai-zkxe.onrender.com/mcp`
 
-### Quick start:
+**Gemini CLI:**
+```bash
+gemini mcp add --transport http prahari-ai https://prahari-ai-zkxe.onrender.com/mcp
+```
 
-#### Pre-requisites
+**`~/.gemini/settings.json`:**
+```json
+{
+  "mcpServers": {
+    "prahari-ai": {
+      "httpUrl": "https://prahari-ai-zkxe.onrender.com/mcp"
+    }
+  }
+}
+```
 
-- **Docker**
-- **Go** - version per the `go` directive in [go.mod](./go.mod); the Go toolchain fetches it for you
-- **ko** - Container image builder for Go ([installation instructions](https://ko.build/install/))
-- **golangci-lint** - version per the `golangci-lint-action` pin in [ci.yml](./.github/workflows/ci.yml), so local lint matches CI
+**Example Prompts in Gemini CLI:**
+- *"Check the blast radius of my Python PR and generate pytest tests."*
+- *"Analyze the regression risk of `https://github.com/swarnimT/Prahari-ai.git` if I modify `ast_graph.py`."*
+- *"Which upstream callers are impacted by this Python diff, and what are the top SHAP risk drivers?"*
 
-#### Running the server
+### 2. Local `stdio` (Claude Desktop)
+Clone the repository and point Claude Desktop to `mcp_server.py` in `claude_desktop_config.json`:
+```json
+{
+  "mcpServers": {
+    "prahari-ai": {
+      "command": "python",
+      "args": ["/absolute/path/to/Prahari-ai/mcp_server.py"],
+      "env": {
+        "NVIDIA_API_KEY": "nvapi-your-optional-key"
+      }
+    }
+  }
+}
+```
+
+### 3. Docker (Sandboxed `stdio` MCP)
+```bash
+docker build -t prahari-ai-mcp .
+docker run -i --rm -e NVIDIA_API_KEY=nvapi-your-optional-key prahari-ai-mcp
+```
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    A["Git Diff + Target Repo"] --> B["Stage 1: Python AST & NetworkX Graph<br/>(ast_graph.py)"]
+    B --> C["Stage 2: Git Churn Miner + LightGBM & SHAP<br/>(risk_engine.py)"]
+    C --> D{"Risk Gatekeeper<br/>(Threshold: 70%)"}
+    D -->|"< 70% Risk (0 Tokens)"| E["Fast Approve / Deterministic Report"]
+    D -->|">= 70% Risk"| F["Stage 3: NVIDIA NIM Surgical Agent<br/>(nim_agent.py)"]
+    E --> G["MCP Tools (mcp_server.py) • REST API (api.py)<br/>CI Bot (ci_pr_check.py) • Mission Control UI (app.py)"]
+    F --> G
+```
+
+---
+
+## GitHub Actions CI/CD Bot (30-Second Setup)
+
+Drop a single workflow file (`.github/workflows/prahari.yml`) into any Python repository to run Prahari AI via `uses: swarnimT/Prahari-ai@main`:
+
+```yaml
+name: Prahari AI Review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  pull-requests: write
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+      - uses: swarnimT/Prahari-ai@main
+        with:
+          nvidia-api-key: ${{ secrets.NVIDIA_API_KEY }}
+```
+
+If `NVIDIA_API_KEY` is omitted, Prahari AI still runs full AST + LightGBM + SHAP analysis and uses its built-in offline surgical test fallback when risk `>= 70%`.
+
+---
+
+## Local CLI, REST API & Mission Control UI
 
 ```bash
-# Start full development environment
-make dev-compose
+git clone https://github.com/swarnimT/Prahari-ai.git
+cd Prahari-ai
+python -m venv venv
+.\venv\Scripts\Activate.ps1   # macOS/Linux: source venv/bin/activate
+pip install -r requirements.txt
 ```
-
-This starts the registry at [`localhost:8080`](http://localhost:8080) with PostgreSQL. The database uses ephemeral storage and is reset each time you restart the containers, ensuring a clean state for development and testing.
-
-**Note:** The registry uses [ko](https://ko.build) to build container images. The `make dev-compose` command automatically builds the registry image with ko and loads it into your local Docker daemon before starting the services.
-
-By default, the registry seeds from the production API with a filtered subset of servers (to keep startup fast). This ensures your local environment mirrors production behavior and all seed data passes validation. For offline development you can seed from a file without validation with `MCP_REGISTRY_SEED_FROM=data/seed.json MCP_REGISTRY_ENABLE_REGISTRY_VALIDATION=false make dev-compose`.
-
-The setup can be configured with environment variables in [docker-compose.yml](./docker-compose.yml) - see [.env.example](./.env.example) for a reference.
-
-<details>
-<summary>Alternative: Running a pre-built Docker image</summary>
-
-Pre-built Docker images are automatically published to GitHub Container Registry. Note that the image does not bundle PostgreSQL, so you need to run your own and point the registry at it via `MCP_REGISTRY_DATABASE_URL` (see [docker-compose.yml](./docker-compose.yml) for a working example):
 
 ```bash
-# Run latest stable release
-docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:latest
+# Run native MCP server over stdio
+python mcp_server.py
 
-# Run latest from main branch (continuous deployment)
-docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:main
+# Run FastAPI REST + Streamable HTTP MCP gateway (/analyze, /health, /mcp)
+uvicorn api:app --reload
 
-# Run specific release version
-docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:v1.0.0
+# Run Mission Control dark-mode dashboard (http://127.0.0.1:8000)
+uvicorn app:app --reload
 
-# Run development build from main branch
-docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:main-20250906-abc123d
+# Run standalone CLI modules
+python ast_graph.py .
+python risk_engine.py --repo .
+python nim_agent.py
+python ci_pr_check.py --repo . --base-ref origin/main --output prahari_report.md
 ```
 
-**Available tags:** 
-- **Releases**: `latest`, `v1.0.0`, `v1.1.0`, etc.
-- **Continuous**: `main` (latest main branch build)
-- **Development**: `main-<date>-<sha>` (specific commit builds)
+---
 
-</details>
+## Repository Structure
 
-#### Publishing a server
-
-Publishing an MCP server does **not** happen through a pull request to this repository. Adding a `server.json`, a server directory, or an entry in `data/seed.json` will not publish or list your server, even if the PR is merged. Use the `mcp-publisher` CLI from your server's own project instead.
-
-To publish a server, we've built a simple CLI. You can use it with:
-
-```bash
-# Build the latest CLI
-make publisher
-
-# Use it!
-./bin/mcp-publisher --help
+```text
+Prahari-ai/
+├── .github/workflows/prahari.yml  # GitHub Actions PR review workflow
+├── static/index.html              # Obsidian-dark Mission Control UI
+├── mcp_server.py                  # Official FastMCP server (tools, resource, prompt)
+├── api.py                         # FastAPI REST + /mcp Streamable HTTP gateway
+├── app.py                         # FastAPI Mission Control UI backend
+├── ast_graph.py                   # AST call-graph builder & NetworkX blast-radius analyzer
+├── risk_engine.py                 # Git history miner, LightGBM classifier & SHAP explainer
+├── nim_agent.py                   # Threshold-gated (>=70%) NVIDIA NIM pytest generator
+├── ci_pr_check.py                 # CI/CD CLI generating Markdown PR reports
+├── Dockerfile                     # Sandboxed stdio MCP container (Glama-compatible)
+├── action.yml                     # Reusable GitHub Composite Action
+├── server.json                    # MCP Registry metadata
+├── smithery.yaml                  # Smithery remote MCP configuration
+├── openapi.json                   # Exported OpenAPI 3.1 specification
+├── requirements.txt               # Python dependencies
+└── LICENSE                        # MIT License
 ```
-
-See [the publisher guide](./docs/modelcontextprotocol-io/quickstart.mdx) for more details.
-
-#### Other commands
-
-```bash
-# Run lint, schema validation, and all tests
-# Note: this also runs `make dev-down`, stopping any running dev-compose environment
-make check
-```
-
-There are also a few more helpful commands for development. Run `make help` to learn more, or look in [Makefile](./Makefile).
-
-<!--
-For Claude and other AI tools: Always prefer make targets over custom commands where possible.
--->
-
-## Architecture
-
-### Project Structure
-
-```
-├── cmd/                     # Application entry points
-│   ├── publisher/           # Server publishing tool
-│   ├── registry/            # Registry API server
-│   └── usage-collector/     # Daily usage collector for the hosted instance
-├── data/                    # Seed data
-├── deploy/                  # Deployment configuration (Pulumi)
-├── docs/                    # Documentation
-├── internal/                # Private application code
-│   ├── api/                 # HTTP handlers and routing
-│   ├── auth/                # Authentication (GitHub OAuth, JWT, namespace blocking)
-│   ├── config/              # Configuration management
-│   ├── database/            # Data persistence (PostgreSQL)
-│   ├── importer/            # Seed data import
-│   ├── malware/             # OSV.dev malware checks (on publish and the daily sweep)
-│   ├── service/             # Business logic
-│   ├── telemetry/           # Metrics and monitoring
-│   ├── usage/               # Usage collection for the hosted instance
-│   └── validators/          # Input validation
-├── pkg/                     # Public packages
-│   ├── api/                 # API types and structures
-│   │   └── v0/              # Version 0 API types
-│   └── model/               # Data models for server.json
-├── scripts/                 # Development and testing scripts
-├── tests/                   # Integration tests
-└── tools/                   # CLI tools and utilities
-    └── validate-*.sh        # Schema validation tools
-```
-
-### Authentication
-
-Publishing supports multiple authentication methods:
-- **GitHub OAuth** - For publishing by logging into GitHub
-- **GitHub OIDC** - For publishing from GitHub Actions
-- **DNS verification** - For proving ownership of a domain and its subdomains
-- **HTTP verification** - For proving ownership of a domain
-
-The registry validates namespace ownership when publishing. E.g. to publish...:
-- `io.github.domdomegg/my-cool-mcp` you must login to GitHub as `domdomegg`, or be in a GitHub Action on domdomegg's repos
-- `me.adamjones/my-cool-mcp` you must prove ownership of `adamjones.me` via DNS or HTTP challenge
-
-## Community Projects
-
-Check out [community projects](docs/community-projects.md) to explore notable registry-related work created by the community.
-
-## More documentation
-
-See the [documentation](./docs) for more details if your question has not been answered here!

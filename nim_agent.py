@@ -78,6 +78,7 @@ def generate_surgical_pytest(
     shap_reasons: list[str],
     threshold: float = 70.0,
     api_key: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """Invoke NVIDIA NIM to generate surgical pytest tests only when risk_score >= threshold."""
     if risk_score < threshold:
@@ -89,13 +90,16 @@ def generate_surgical_pytest(
 
     load_dotenv()
     resolved_api_key = (api_key if api_key is not None else os.getenv("NVIDIA_API_KEY", "")).strip()
-    model = os.getenv("NVIDIA_NIM_MODEL", DEFAULT_NIM_MODEL).strip() or DEFAULT_NIM_MODEL
+    resolved_model = (
+        (model if model is not None else os.getenv("NVIDIA_NIM_MODEL", DEFAULT_NIM_MODEL)).strip()
+        or DEFAULT_NIM_MODEL
+    )
 
     if not resolved_api_key:
         fallback_text = _mock_surgical_response(risk_score, diff_snippet, impacted_callers, shap_reasons)
         return {
             "invoked": True,
-            "model": model,
+            "model": resolved_model,
             "fallback": True,
             "reason": "NVIDIA_API_KEY missing — used offline surgical fallback",
             "raw_response": fallback_text,
@@ -111,6 +115,7 @@ def generate_surgical_pytest(
         + f"\n\nGit Diff Snippet:\n```diff\n{diff_snippet}\n```"
     )
 
+    model = resolved_model
     client = OpenAI(base_url=NVIDIA_NIM_BASE_URL, api_key=resolved_api_key)
     try:
         completion = client.chat.completions.create(
