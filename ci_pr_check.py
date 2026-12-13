@@ -300,6 +300,13 @@ def build_markdown_report(
         pytest_code = (nim_result.get("pytest_code") or "").strip()
 
         if pytest_code:
+            mutant_killed = nim_result.get("mutant_killed")
+            mutation_badge = ""
+            if mutant_killed is True:
+                mutation_badge = "**Mutation Check:** 🟢 Killed (Catches Injected Fault)"
+            elif mutant_killed is False:
+                mutation_badge = "**Mutation Check:** 🟡 Survived (Weak Assertion)"
+
             lines.extend(
                 [
                     "",
@@ -308,6 +315,8 @@ def build_markdown_report(
                     "",
                 ]
             )
+            if mutation_badge:
+                lines.extend([mutation_badge, ""])
             if warning:
                 lines.extend([f"> **Root-Cause Warning:** {warning}", ""])
             lines.extend(["```python", pytest_code, "```", "", "</details>"])
@@ -421,12 +430,25 @@ def run_ci_check(
     shap_reasons: list[str] = ml_results["reasons"]
     score_breakdown: dict[str, Any] = ml_results.get("score_breakdown", {})
 
+    target_source: str | None = None
+    target_module_name = "target_module"
+    if changed_files:
+        primary_fp = repo / changed_files[0]
+        if primary_fp.is_file():
+            try:
+                target_source = primary_fp.read_text(encoding="utf-8")
+                target_module_name = primary_fp.stem
+            except (OSError, UnicodeDecodeError):
+                target_source = None
+
     nim_result = generate_surgical_pytest(
         risk_score=risk_score,
         diff_snippet=diff_text or f"# Changed files: {', '.join(changed_files) or 'none'}",
         impacted_callers=impacted_callers,
         shap_reasons=shap_reasons,
         threshold=threshold,
+        target_source=target_source,
+        target_module_name=target_module_name,
     )
 
     total_ms = (time.perf_counter() - t_start) * 1000.0

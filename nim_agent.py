@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import os
 import re
@@ -87,12 +88,110 @@ def _mock_surgical_response(
     return f"{warning}\n\n```python\n{code_block}\n```"
 
 
+SAFE_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+)
+
+
+def _build_sandbox_env(python_paths: list[str] | None = None) -> dict[str, str]:
+    """Build a sanitized subprocess environment with all secrets stripped."""
+    env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if python_paths:
+        env["PYTHONPATH"] = os.pathsep.join(python_paths)
+    return env
+
+
+def _make_posix_preexec() -> Any:
+    """Return a preexec_fn enforcing CPU and memory limits on POSIX systems."""
+    if os.name != "posix":
+        return None
+    import resource  # noqa: PLC0415 - POSIX only
+
+    def _apply_limits() -> None:
+        resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+        mem_limit = 512 * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (mem_limit, mem_limit))
+
+    return _apply_limits
+
+
+class _SingleASTMutator(ast.NodeTransformer):
+    """Inject a single lightweight fault (comparison, arithmetic, or return None)."""
+
+    def __init__(self) -> None:
+        self.mutated = False
+
+    def visit_Compare(self, node: ast.Compare) -> ast.AST:
+        if not self.mutated and node.ops:
+            op_map: dict[type[ast.cmpop], ast.cmpop] = {
+                ast.Eq: ast.NotEq(),
+                ast.NotEq: ast.Eq(),
+                ast.Gt: ast.Lt(),
+                ast.Lt: ast.Gt(),
+                ast.GtE: ast.LtE(),
+                ast.LtE: ast.GtE(),
+            }
+            first_op = type(node.ops[0])
+            if first_op in op_map:
+                node.ops[0] = op_map[first_op]
+                self.mutated = True
+                return node
+        return self.generic_visit(node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        if not self.mutated:
+            op_map: dict[type[ast.operator], ast.operator] = {
+                ast.Add: ast.Sub(),
+                ast.Sub: ast.Add(),
+                ast.Mult: ast.FloorDiv(),
+            }
+            op_type = type(node.op)
+            if op_type in op_map:
+                node.op = op_map[op_type]
+                self.mutated = True
+                return node
+        return self.generic_visit(node)
+
+    def visit_Return(self, node: ast.Return) -> ast.AST:
+        if not self.mutated and node.value is not None:
+            if not (isinstance(node.value, ast.Constant) and node.value.value is None):
+                node.value = ast.Constant(value=None)
+                self.mutated = True
+                return node
+        return self.generic_visit(node)
+
+
+def _generate_ast_mutant(source_code: str) -> str | None:
+    """Produce a single-fault AST mutant of source_code, or None if unmutatable."""
+    try:
+        tree = ast.parse(source_code)
+    except SyntaxError:
+        return None
+    mutator = _SingleASTMutator()
+    mutated_tree = mutator.visit(tree)
+    if not mutator.mutated:
+        return None
+    ast.fix_missing_locations(mutated_tree)
+    return ast.unparse(mutated_tree)
+
+
 def validate_pytest_code(
     pytest_code: str,
     timeout_seconds: int = PYTEST_TIMEOUT_SECONDS,
     repo_dir: str | Path | None = None,
+    target_source: str | None = None,
+    target_module_name: str = "target_module",
 ) -> dict[str, Any]:
-    """Execute generated pytest code in a temporary file and classify the result."""
+    """Execute generated pytest code in an isolated sandbox and run mutant-kill verification."""
     code = (pytest_code or "").strip()
     if not code:
         return {
@@ -100,16 +199,30 @@ def validate_pytest_code(
             "valid": False,
             "returncode": -1,
             "output": "Generated pytest code is empty.",
+            "mutant_killed": None,
         }
 
     with tempfile.TemporaryDirectory(prefix="prahari_pytest_val_") as tmp_dir:
-        test_file = Path(tmp_dir) / "test_generated_surgical.py"
+        tmp_path = Path(tmp_dir)
+        test_file = tmp_path / "test_generated_surgical.py"
         test_file.write_text(code + "\n", encoding="utf-8")
+
+        if target_source is not None:
+            (tmp_path / f"{target_module_name}.py").write_text(target_source, encoding="utf-8")
+
+        py_paths = [str(tmp_path)]
+        if repo_dir is not None:
+            py_paths.append(str(Path(repo_dir).resolve()))
+
+        sandbox_env = _build_sandbox_env(py_paths)
+        preexec_fn = _make_posix_preexec()
 
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "pytest", str(test_file), "-q", "--tb=short"],
-                cwd=str(Path(repo_dir).resolve()) if repo_dir else str(Path.cwd()),
+                cwd=str(tmp_path),
+                env=sandbox_env,
+                preexec_fn=preexec_fn,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -122,34 +235,59 @@ def validate_pytest_code(
                 "valid": False,
                 "returncode": -1,
                 "output": f"pytest execution timed out after {timeout_seconds}s.",
+                "mutant_killed": None,
             }
 
-    combined_output = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
+        combined_output = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
 
-    if proc.returncode == 0:
+        if proc.returncode == 0:
+            mutant_killed: bool | None = None
+            if target_source is not None:
+                mutant_source = _generate_ast_mutant(target_source)
+                if mutant_source:
+                    (tmp_path / f"{target_module_name}.py").write_text(mutant_source, encoding="utf-8")
+                    try:
+                        mut_proc = subprocess.run(
+                            [sys.executable, "-m", "pytest", str(test_file), "-q", "--tb=short"],
+                            cwd=str(tmp_path),
+                            env=sandbox_env,
+                            preexec_fn=preexec_fn,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=timeout_seconds,
+                        )
+                        mutant_killed = mut_proc.returncode != 0
+                    except subprocess.TimeoutExpired:
+                        mutant_killed = True
+
+            return {
+                "status": "passed",
+                "valid": True,
+                "returncode": 0,
+                "output": combined_output,
+                "mutant_killed": mutant_killed,
+            }
+
+        has_crash_marker = any(marker in combined_output for marker in CRASH_ERROR_MARKERS)
+        if proc.returncode in (2, 3, 4, 5) or has_crash_marker:
+            return {
+                "status": "crash",
+                "valid": False,
+                "returncode": proc.returncode,
+                "output": combined_output,
+                "mutant_killed": None,
+            }
+
+        # returncode == 1 without crash/collection errors indicates a genuine assertion failure.
         return {
-            "status": "passed",
+            "status": "assertion_failure",
             "valid": True,
-            "returncode": 0,
-            "output": combined_output,
-        }
-
-    has_crash_marker = any(marker in combined_output for marker in CRASH_ERROR_MARKERS)
-    if proc.returncode in (2, 3, 4, 5) or has_crash_marker:
-        return {
-            "status": "crash",
-            "valid": False,
             "returncode": proc.returncode,
             "output": combined_output,
+            "mutant_killed": None,
         }
-
-    # returncode == 1 without crash/collection errors indicates a genuine assertion failure.
-    return {
-        "status": "assertion_failure",
-        "valid": True,
-        "returncode": proc.returncode,
-        "output": combined_output,
-    }
 
 
 def _self_heal_pytest(
@@ -191,17 +329,27 @@ def _finalize_validated_result(
     reason: str,
     raw_response: str,
     client: OpenAI | None = None,
+    target_source: str | None = None,
+    target_module_name: str = "target_module",
 ) -> dict[str, Any]:
     """Validate extracted pytest code via subprocess, self-heal once if crashed, or discard."""
     candidate_code = _extract_pytest_block(raw_response)
-    val = validate_pytest_code(candidate_code)
+    val = validate_pytest_code(
+        candidate_code,
+        target_source=target_source,
+        target_module_name=target_module_name,
+    )
     self_healed = False
 
     if not val["valid"] and client is not None:
         logger.warning("Generated pytest crashed (%s). Attempting 1 self-heal retry.", val["output"][:200])
         healed_code = _self_heal_pytest(client, model, candidate_code, val["output"])
         if healed_code:
-            val = validate_pytest_code(healed_code)
+            val = validate_pytest_code(
+                healed_code,
+                target_source=target_source,
+                target_module_name=target_module_name,
+            )
             if val["valid"]:
                 candidate_code = healed_code
                 self_healed = True
@@ -217,6 +365,7 @@ def _finalize_validated_result(
             "fallback": fallback,
             "validated": False,
             "validation_status": "discarded",
+            "mutant_killed": None,
             "self_healed": False,
             "reason": f"{reason} (generated pytest failed validation and was discarded)",
             "raw_response": raw_response,
@@ -230,6 +379,7 @@ def _finalize_validated_result(
         "fallback": fallback,
         "validated": True,
         "validation_status": val["status"],
+        "mutant_killed": val.get("mutant_killed"),
         "self_healed": self_healed,
         "reason": reason,
         "raw_response": raw_response,
@@ -246,6 +396,8 @@ def generate_surgical_pytest(
     threshold: float = 70.0,
     api_key: str | None = None,
     model: str | None = None,
+    target_source: str | None = None,
+    target_module_name: str = "target_module",
 ) -> dict[str, Any]:
     """Invoke NVIDIA NIM to generate surgical pytest tests only when risk_score >= threshold."""
     if risk_score < threshold:
@@ -269,6 +421,8 @@ def generate_surgical_pytest(
             fallback=True,
             reason="NVIDIA_API_KEY missing — used offline surgical fallback",
             raw_response=fallback_text,
+            target_source=target_source,
+            target_module_name=target_module_name,
         )
 
     user_prompt = (
@@ -301,6 +455,8 @@ def generate_surgical_pytest(
                 fallback=True,
                 reason="NVIDIA NIM returned empty content — used offline surgical fallback",
                 raw_response=fallback_text,
+                target_source=target_source,
+                target_module_name=target_module_name,
             )
         return _finalize_validated_result(
             model=model,
@@ -308,6 +464,8 @@ def generate_surgical_pytest(
             reason=f"Risk {risk_score:.1f}% >= {threshold:g}% threshold — NVIDIA NIM invoked",
             raw_response=content,
             client=client,
+            target_source=target_source,
+            target_module_name=target_module_name,
         )
     except (AuthenticationError, PermissionDeniedError) as exc:
         fallback_text = _mock_surgical_response(risk_score, diff_snippet, impacted_callers, shap_reasons)
