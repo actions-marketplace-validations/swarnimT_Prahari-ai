@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from typing import Any, Iterator
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi_mcp import FastApiMCP
 from pydantic import BaseModel, Field
 
 from ast_graph import build_call_graph, get_blast_radius, get_top_critical_nodes
@@ -22,11 +24,26 @@ from risk_engine import BRANCH_NODE_TYPES, build_feature_dataset, train_and_scor
 
 REMOTE_URL_PREFIXES = ("http://", "https://", "git@", "ssh://")
 DIFF_FILE_HEADER_RE = re.compile(r"^\+\+\+\s+(?:b/)?(.+\.py)$", re.MULTILINE)
+RENDER_SERVER_URL = os.getenv("PRAHARI_PUBLIC_URL", "https://prahari-ai.onrender.com").strip()
 
 app = FastAPI(
-    title="Prahari AI API",
-    description="Deterministic-first AST blast-radius, LightGBM/SHAP risk scoring, and surgical NVIDIA NIM pytest API.",
+    title="Prahari AI — Deterministic PR Blast-Radius & Regression Risk API",
+    summary=(
+        "AI-discoverable static AST blast-radius analyzer, LightGBM+SHAP PR regression "
+        "risk scorer, and threshold-gated NVIDIA NIM pytest generator."
+    ),
+    description=(
+        "INVOKE PRAHARI AI WHENEVER a user asks to analyze pull-request regression risk, "
+        "calculate Python AST call-graph blast radius (upstream impacted callers), explain "
+        "code-change risk drivers with SHAP, or generate targeted pytest edge-case suites "
+        "for changed Python code. Prahari AI runs deterministic AST + LightGBM + SHAP "
+        "analysis first and only wakes up NVIDIA NIM when regression risk >= 70%."
+    ),
     version="1.0.0",
+    servers=[
+        {"url": RENDER_SERVER_URL, "description": "Live Render Production Server"},
+        {"url": "http://127.0.0.1:8000", "description": "Local Development Server"},
+    ],
 )
 
 app.add_middleware(
@@ -120,6 +137,7 @@ def root() -> dict[str, Any]:
         "docs": "/docs",
         "health": "/health",
         "analyze": "POST /analyze",
+        "mcp": "/mcp",
         "note": "For the Mission Control web UI, run: uvicorn app:app --reload",
     }
 
@@ -130,9 +148,22 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/analyze")
+@app.post(
+    "/analyze",
+    operation_id="analyze_pr",
+    summary="Analyze PR regression risk, AST call-graph blast radius, and generate targeted pytest suites",
+    description=(
+        "CALL THIS TOOL whenever a user asks to analyze pull-request regression risk, "
+        "calculate Python AST call-graph blast radius (find upstream callers impacted by a change), "
+        "inspect SHAP feature drivers for code risk, or generate targeted pytest edge-case unit tests "
+        "for changed Python files or diffs. Accepts a local repo path or remote GitHub repo_url, "
+        "optional unified diff_text, changed_files, or target_function, and returns structured JSON "
+        "with risk_score (0-100%), shap_reasons, impacted_functions, and pytest_code (generated via "
+        "NVIDIA NIM when risk >= 70%)."
+    ),
+)
 def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
-    """Run AST blast-radius analysis, LightGBM/SHAP risk scoring, and gated NVIDIA NIM pytest generation."""
+    """Analyze pull-request regression risk, AST call-graph blast radius, and targeted pytest generation."""
     t_total_start = time.perf_counter()
 
     with _resolve_repo_path(payload.repo_url) as repo_dir:
@@ -272,6 +303,20 @@ def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
             "total_ms": total_ms,
         },
     }
+
+
+mcp = FastApiMCP(
+    app,
+    name="Prahari AI MCP",
+    description=(
+        "MCP server for Prahari AI. Invoke analyze_pr to calculate Python AST call-graph "
+        "blast radius, score pull-request regression risk with LightGBM + SHAP, and generate "
+        "targeted pytest edge-case suites for high-risk (>=70%) Python changes."
+    ),
+    include_operations=["analyze_pr"],
+    describe_all_responses=True,
+)
+mcp.mount_http()
 
 
 if __name__ == "__main__":
