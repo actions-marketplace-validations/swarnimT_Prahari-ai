@@ -12,6 +12,36 @@
 
 ---
 
+## Use with Gemini CLI & AI Agents (Remote MCP)
+
+Connect any MCP-compatible AI agent or **Gemini CLI** directly to Prahari AI's live remote Streamable HTTP MCP server—no local setup required:
+
+- **Live Remote MCP Endpoint:** `https://prahari-ai-zkxe.onrender.com/mcp`
+
+### 1. Add via Gemini CLI
+```bash
+gemini mcp add --transport http prahari-ai https://prahari-ai-zkxe.onrender.com/mcp
+```
+
+### 2. Or Configure `~/.gemini/settings.json`
+```json
+{
+  "mcpServers": {
+    "prahari-ai": {
+      "httpUrl": "https://prahari-ai-zkxe.onrender.com/mcp"
+    }
+  }
+}
+```
+
+### 3. Example Prompts in Gemini CLI
+Once connected, natural-language requests automatically discover and invoke `analyze_pr`:
+- *"Check the blast radius of my Python PR and generate pytest tests."*
+- *"Analyze the regression risk of `https://github.com/swarnimT/Prahari-ai.git` if I modify `ast_graph.py`."*
+- *"Which upstream callers are impacted by this Python diff, and what are the top SHAP risk drivers?"*
+
+---
+
 ## Why Prahari AI?
 
 ### The Problem with "LLM-Wrapper" PR Bots
