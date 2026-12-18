@@ -13,6 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 [![Prahari AI MCP connector](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.swarnimT/prahari-ai)
+[![mcptry](https://mcptry.com/badge/io.github.swarnimT/prahari-ai)](https://mcptry.com/servers/io.github.swarnimT/prahari-ai)
 
 </div>
 
