@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import ast
+import gc
 import re
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Annotated, Any, Iterator
 
 import numpy as np
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from ast_graph import build_call_graph, get_blast_radius, get_top_critical_nodes
 from nim_agent import generate_surgical_pytest
@@ -44,7 +47,7 @@ def _resolve_repo_path(repo_url: str) -> Iterator[Path]:
         with tempfile.TemporaryDirectory(prefix="prahari_mcp_repo_") as tmp_dir:
             clone_target = Path(tmp_dir) / "repo"
             proc = subprocess.run(
-                ["git", "clone", "--depth", "50", raw, str(clone_target)],
+                ["git", "clone", "--depth", "10", raw, str(clone_target)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -86,12 +89,52 @@ def _parse_diff_stats(diff_text: str | None) -> tuple[int, int, list[str]]:
     return added, deleted, sorted(set(files))
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Analyze PR Regression Risk",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 def analyze_pr_regression_risk(
-    repo_url: str = ".",
-    changed_files: list[str] | None = None,
-    diff_text: str | None = None,
-    target_function: str | None = None,
+    repo_url: Annotated[
+        str,
+        Field(
+            description=(
+                "Local filesystem path to a Python Git repository (default '.') or a remote "
+                "HTTPS/SSH Git repository URL (e.g. 'https://github.com/owner/repo.git') to shallow-clone and analyze."
+            )
+        ),
+    ] = ".",
+    changed_files: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "Optional list of changed Python file paths relative to the repository root "
+                "(e.g. ['src/auth.py', 'src/db.py']) whose functions should be traced for upstream blast radius."
+            )
+        ),
+    ] = None,
+    diff_text: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional unified git diff text for the pull request. Used to count added/deleted lines "
+                "and automatically extract changed .py file paths if changed_files is omitted."
+            )
+        ),
+    ] = None,
+    target_function: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional specific function node ID to analyze (formatted as 'relative_file.py::function_name', "
+                "e.g. 'ast_graph.py::_resolve_target'). Auto-selects the highest-blast-radius function if omitted."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Calculate Python AST call-graph blast radius and LightGBM/SHAP regression risk score.
 
@@ -105,7 +148,7 @@ def analyze_pr_regression_risk(
 
     with _resolve_repo_path(repo_url) as repo_dir:
         t_ast = time.perf_counter()
-        graph, files_scanned = build_call_graph(repo_dir)
+        graph, files_scanned = build_call_graph(repo_dir, max_files=300)
         top_critical = get_top_critical_nodes(graph, top_n=10)
 
         added_lines, deleted_lines, diff_files = _parse_diff_stats(diff_text)
@@ -179,6 +222,7 @@ def analyze_pr_regression_risk(
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     risk_level = "high" if risk_score >= 70.0 else ("moderate" if risk_score >= 40.0 else "low")
     roc_auc = ml_results["roc_auc"]
+    gc.collect()
 
     return {
         "repo": repo_url,
@@ -203,15 +247,58 @@ def analyze_pr_regression_risk(
     }
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Generate Regression Pytests",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 def generate_regression_pytests(
-    risk_score: float,
-    diff_snippet: str,
-    impacted_callers: list[str],
-    shap_reasons: list[str],
-    threshold: float = 70.0,
-    nvidia_api_key: str | None = None,
-    model: str = DEFAULT_MCP_NIM_MODEL,
+    risk_score: Annotated[
+        float,
+        Field(
+            description="Predicted regression risk percentage (0.0 to 100.0) returned by analyze_pr_regression_risk."
+        ),
+    ],
+    diff_snippet: Annotated[
+        str,
+        Field(
+            description="Unified git diff snippet or concise summary of the modified Python code to cover with edge-case tests."
+        ),
+    ],
+    impacted_callers: Annotated[
+        list[str],
+        Field(
+            description="List of impacted upstream caller node IDs (e.g. ['service.py::process_order']) from the AST blast-radius graph."
+        ),
+    ],
+    shap_reasons: Annotated[
+        list[str],
+        Field(
+            description="Top feature attribution risk drivers (e.g. '+28.5% risk: high AST blast radius') explaining the risk score."
+        ),
+    ],
+    threshold: Annotated[
+        float,
+        Field(
+            description="Minimum risk percentage required to invoke NVIDIA NIM (default 70.0; below threshold returns immediately with 0 LLM tokens spent)."
+        ),
+    ] = 70.0,
+    nvidia_api_key: Annotated[
+        str | None,
+        Field(
+            description="Optional NVIDIA NIM API key. Falls back to the NVIDIA_API_KEY environment variable or offline fallback if omitted."
+        ),
+    ] = None,
+    model: Annotated[
+        str,
+        Field(
+            description="NVIDIA NIM model identifier used for surgical pytest generation (default 'nvidia/nemotron-3.5-lightning-30b-a3b')."
+        ),
+    ] = DEFAULT_MCP_NIM_MODEL,
 ) -> dict[str, Any]:
     """Generate targeted pytest edge-case tests via threshold-gated NVIDIA NIM for high-risk PRs.
 

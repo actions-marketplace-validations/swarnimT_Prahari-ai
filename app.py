@@ -59,56 +59,10 @@ def _parse_diff_counts(diff_snippet: str | None) -> tuple[int, int]:
 
 
 def _build_structured_shap_drivers(
-    model: Any,
-    sample_row: pd.DataFrame,
-    shap_reasons: list[str],
+    ml_results: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build structured SHAP driver objects for frontend bar visualization."""
-    import shap
-    from risk_engine import _extract_positive_shap_row
-
-    row_df = sample_row[FEATURE_COLUMNS].iloc[[0]]
-    risk_prob = float(model.predict_proba(row_df)[0, 1]) * 100.0
-
-    explainer = shap.TreeExplainer(model)
-    raw_shap = explainer.shap_values(row_df)
-    shap_row = _extract_positive_shap_row(raw_shap)
-
-    expected = explainer.expected_value
-    if isinstance(expected, (list, np.ndarray)):
-        base_log_odds = float(expected[1] if len(expected) > 1 else expected[0])
-    else:
-        base_log_odds = float(expected)
-
-    base_prob = (1.0 / (1.0 + np.exp(-base_log_odds))) * 100.0
-    total_shap = float(np.sum(shap_row))
-    prob_shift = risk_prob - base_prob
-    scale = (prob_shift / total_shap) if abs(total_shap) > 1e-9 else 10.0
-    pct_contributions = shap_row * scale
-
-    labels = {
-        "ast_blast_radius": "AST Blast Radius",
-        "historical_file_churn": "Historical File Churn",
-        "cyclomatic_branches": "Cyclomatic Branches",
-        "lines_added": "Lines Added",
-        "lines_deleted": "Lines Deleted",
-        "files_touched": "Files Touched",
-        "function_count": "Function Density",
-    }
-
-    ranked_indices = np.argsort(np.abs(pct_contributions))[::-1]
-    drivers: list[dict[str, Any]] = []
-    for idx in ranked_indices:
-        feat = FEATURE_COLUMNS[idx]
-        drivers.append(
-            {
-                "feature": feat,
-                "label": labels.get(feat, feat),
-                "value": int(round(float(row_df.iloc[0, idx]))),
-                "impact_pct": round(float(pct_contributions[idx]), 1),
-            }
-        )
-    return drivers
+    """Return structured SHAP driver objects from LightGBM pred_contrib output."""
+    return ml_results.get("score_breakdown", {}).get("factors", [])
 
 
 @app.get("/", response_class=FileResponse)
@@ -173,7 +127,7 @@ def analyze_repository(payload: AnalyzeRequest) -> dict[str, Any]:
     ml_results = train_and_score(df, sample_row=base_sample)
     risk_score = round(float(ml_results["risk_score"]), 1)
     shap_reasons: list[str] = ml_results["reasons"]
-    shap_drivers = _build_structured_shap_drivers(ml_results["model"], base_sample, shap_reasons)
+    shap_drivers = ml_results.get("score_breakdown", {}).get("factors", [])
     ml_ms = round((time.perf_counter() - t_ml_start) * 1000.0, 2)
 
     # 3. Threshold-Gated NVIDIA NIM Agent (>= 70%)

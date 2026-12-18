@@ -1,12 +1,21 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.swarnimT/prahari-ai",
+  "title": "Prahari AI",
   "description": "AST call-graph blast-radius analyzer and NVIDIA NIM pytest generator for Python pull requests.",
+  "websiteUrl": "https://github.com/swarnimT/Prahari-ai",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/swarnimT/Prahari-ai/main/assets/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ],
   "repository": {
     "url": "https://github.com/swarnimT/Prahari-ai",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "remotes": [
     {
       "type": "streamable-http",
