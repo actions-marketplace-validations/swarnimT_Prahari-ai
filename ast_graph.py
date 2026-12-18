@@ -15,7 +15,7 @@ import networkx as nx
 SKIP_DIRS: frozenset[str] = frozenset({"venv", ".git", "__pycache__"})
 
 
-def scan_python_files(target_dir: str | Path) -> list[Path]:
+def scan_python_files(target_dir: str | Path, max_files: int | None = None) -> list[Path]:
     """Recursively collect all .py files under target_dir, skipping ignored directories."""
     root = Path(target_dir).resolve()
     if not root.is_dir():
@@ -27,6 +27,8 @@ def scan_python_files(target_dir: str | Path) -> list[Path]:
         for filename in sorted(filenames):
             if filename.endswith(".py"):
                 py_files.append(Path(dirpath) / filename)
+                if max_files is not None and len(py_files) >= max_files:
+                    return py_files
     return py_files
 
 
@@ -176,14 +178,17 @@ def _resolve_target(
     return None, "low", "unresolved symbol reference"
 
 
-def build_call_graph(target_dir: str | Path) -> tuple[nx.DiGraph, int]:
+def build_call_graph(
+    target_dir: str | Path,
+    max_files: int | None = None,
+) -> tuple[nx.DiGraph, int]:
     """Scan target_dir and build a directed call graph (caller -> callee) of internal functions.
 
     Returns:
         A tuple of (graph, files_scanned).
     """
     root = Path(target_dir).resolve()
-    py_files = scan_python_files(root)
+    py_files = scan_python_files(root, max_files=max_files)
 
     graph = nx.DiGraph()
     file_defs: dict[str, dict[str, str]] = {}

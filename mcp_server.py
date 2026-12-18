@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import gc
 import re
 import subprocess
 import tempfile
@@ -44,7 +45,7 @@ def _resolve_repo_path(repo_url: str) -> Iterator[Path]:
         with tempfile.TemporaryDirectory(prefix="prahari_mcp_repo_") as tmp_dir:
             clone_target = Path(tmp_dir) / "repo"
             proc = subprocess.run(
-                ["git", "clone", "--depth", "50", raw, str(clone_target)],
+                ["git", "clone", "--depth", "10", raw, str(clone_target)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -105,7 +106,7 @@ def analyze_pr_regression_risk(
 
     with _resolve_repo_path(repo_url) as repo_dir:
         t_ast = time.perf_counter()
-        graph, files_scanned = build_call_graph(repo_dir)
+        graph, files_scanned = build_call_graph(repo_dir, max_files=300)
         top_critical = get_top_critical_nodes(graph, top_n=10)
 
         added_lines, deleted_lines, diff_files = _parse_diff_stats(diff_text)
@@ -179,6 +180,7 @@ def analyze_pr_regression_risk(
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     risk_level = "high" if risk_score >= 70.0 else ("moderate" if risk_score >= 40.0 else "low")
     roc_auc = ml_results["roc_auc"]
+    gc.collect()
 
     return {
         "repo": repo_url,

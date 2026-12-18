@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gc
 import re
 import subprocess
 import sys
-import warnings
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,6 @@ import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-import shap
 from sklearn.metrics import accuracy_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 
@@ -368,17 +367,9 @@ def explain_commit_risk_detailed(
     row_df = sample_features[FEATURE_COLUMNS].iloc[[0]]
     risk_prob = float(model.predict_proba(row_df)[0, 1]) * 100.0
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        explainer = shap.TreeExplainer(model)
-        raw_shap = explainer.shap_values(row_df)
-    shap_row = _extract_positive_shap_row(raw_shap)
-
-    expected = explainer.expected_value
-    if isinstance(expected, (list, np.ndarray)):
-        base_log_odds = float(expected[1] if len(expected) > 1 else expected[0])
-    else:
-        base_log_odds = float(expected)
+    contribs = np.asarray(model.predict(row_df, pred_contrib=True))[0]
+    shap_row = contribs[:-1]
+    base_log_odds = float(contribs[-1])
 
     base_prob = (1.0 / (1.0 + np.exp(-base_log_odds))) * 100.0
     total_shap = float(np.sum(shap_row))
@@ -477,6 +468,7 @@ def train_and_score(
 
     target_sample = sample_row if sample_row is not None else X_val.iloc[[0]]
     detailed = explain_commit_risk_detailed(model, target_sample, top_k=3)
+    gc.collect()
 
     return {
         "model": model,

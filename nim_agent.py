@@ -118,7 +118,7 @@ def _make_posix_preexec() -> Any:
 
     def _apply_limits() -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
-        mem_limit = 512 * 1024 * 1024
+        mem_limit = 192 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (mem_limit, mem_limit))
 
     return _apply_limits
