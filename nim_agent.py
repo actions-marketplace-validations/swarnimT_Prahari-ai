@@ -73,7 +73,7 @@ def _mock_surgical_response(
         test_cases.extend(
             [
                 f"def test_blast_radius_{idx}_{safe_name}():",
-                f'    """Verify edge-case resilience for {caller} ({top_reason})."""',
+                f"    {repr(f'Verify edge-case resilience for {caller} ({top_reason}).')}",
                 "    # Simulate boundary/empty/None input propagation from modified diff",
                 "    sample_payload = {'caller': " + repr(caller) + ", 'edge_case': None}",
                 "    assert sample_payload['caller'] == " + repr(caller),
@@ -322,6 +322,43 @@ def _self_heal_pytest(
         return None
 
 
+def _should_run_generated_tests(run_tests: bool | None = None) -> bool:
+    """Return True only when subprocess pytest execution is explicitly enabled."""
+    if run_tests is not None:
+        return run_tests
+    return os.getenv("PRAHARI_RUN_GENERATED_TESTS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _validate_syntax_only(pytest_code: str) -> dict[str, Any]:
+    """Statically validate generated pytest code with ast.parse (zero code execution)."""
+    code = (pytest_code or "").strip()
+    if not code:
+        return {
+            "status": "crash",
+            "valid": False,
+            "returncode": -1,
+            "output": "Generated pytest code is empty.",
+            "mutant_killed": None,
+        }
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        return {
+            "status": "crash",
+            "valid": False,
+            "returncode": 2,
+            "output": f"SyntaxError: {exc}",
+            "mutant_killed": None,
+        }
+    return {
+        "status": "syntax_valid",
+        "valid": True,
+        "returncode": 0,
+        "output": "Static AST syntax check passed (subprocess execution disabled).",
+        "mutant_killed": None,
+    }
+
+
 def _finalize_validated_result(
     *,
     model: str,
@@ -331,24 +368,34 @@ def _finalize_validated_result(
     client: OpenAI | None = None,
     target_source: str | None = None,
     target_module_name: str = "target_module",
+    run_tests: bool | None = None,
 ) -> dict[str, Any]:
-    """Validate extracted pytest code via subprocess, self-heal once if crashed, or discard."""
+    """Validate extracted pytest code (sandboxed pytest if enabled, else AST syntax check)."""
     candidate_code = _extract_pytest_block(raw_response)
-    val = validate_pytest_code(
-        candidate_code,
-        target_source=target_source,
-        target_module_name=target_module_name,
+    execute_tests = _should_run_generated_tests(run_tests)
+    val = (
+        validate_pytest_code(
+            candidate_code,
+            target_source=target_source,
+            target_module_name=target_module_name,
+        )
+        if execute_tests
+        else _validate_syntax_only(candidate_code)
     )
     self_healed = False
 
     if not val["valid"] and client is not None:
-        logger.warning("Generated pytest crashed (%s). Attempting 1 self-heal retry.", val["output"][:200])
+        logger.warning("Generated pytest failed validation (%s). Attempting 1 self-heal retry.", val["output"][:200])
         healed_code = _self_heal_pytest(client, model, candidate_code, val["output"])
         if healed_code:
-            val = validate_pytest_code(
-                healed_code,
-                target_source=target_source,
-                target_module_name=target_module_name,
+            val = (
+                validate_pytest_code(
+                    healed_code,
+                    target_source=target_source,
+                    target_module_name=target_module_name,
+                )
+                if execute_tests
+                else _validate_syntax_only(healed_code)
             )
             if val["valid"]:
                 candidate_code = healed_code
@@ -398,6 +445,7 @@ def generate_surgical_pytest(
     model: str | None = None,
     target_source: str | None = None,
     target_module_name: str = "target_module",
+    run_tests: bool | None = None,
 ) -> dict[str, Any]:
     """Invoke NVIDIA NIM to generate surgical pytest tests only when risk_score >= threshold."""
     if risk_score < threshold:
@@ -423,6 +471,7 @@ def generate_surgical_pytest(
             raw_response=fallback_text,
             target_source=target_source,
             target_module_name=target_module_name,
+            run_tests=run_tests,
         )
 
     user_prompt = (
@@ -457,6 +506,7 @@ def generate_surgical_pytest(
                 raw_response=fallback_text,
                 target_source=target_source,
                 target_module_name=target_module_name,
+                run_tests=run_tests,
             )
         return _finalize_validated_result(
             model=model,
@@ -466,6 +516,7 @@ def generate_surgical_pytest(
             client=client,
             target_source=target_source,
             target_module_name=target_module_name,
+            run_tests=run_tests,
         )
     except (AuthenticationError, PermissionDeniedError) as exc:
         fallback_text = _mock_surgical_response(risk_score, diff_snippet, impacted_callers, shap_reasons)
@@ -474,6 +525,9 @@ def generate_surgical_pytest(
             fallback=True,
             reason=f"NVIDIA NIM auth/permission error ({exc.__class__.__name__}) — used offline fallback",
             raw_response=fallback_text,
+            target_source=target_source,
+            target_module_name=target_module_name,
+            run_tests=run_tests,
         )
     except APIStatusError as exc:
         if exc.status_code in (401, 403):
@@ -483,6 +537,9 @@ def generate_surgical_pytest(
                 fallback=True,
                 reason=f"NVIDIA NIM HTTP {exc.status_code} — used offline fallback",
                 raw_response=fallback_text,
+                target_source=target_source,
+                target_module_name=target_module_name,
+                run_tests=run_tests,
             )
         fallback_text = _mock_surgical_response(risk_score, diff_snippet, impacted_callers, shap_reasons)
         return _finalize_validated_result(
@@ -490,6 +547,9 @@ def generate_surgical_pytest(
             fallback=True,
             reason=f"NVIDIA NIM API error (HTTP {exc.status_code}) — used offline fallback",
             raw_response=fallback_text,
+            target_source=target_source,
+            target_module_name=target_module_name,
+            run_tests=run_tests,
         )
     except Exception as exc:  # noqa: BLE001 - ensure demo never crashes on network/SDK errors
         fallback_text = _mock_surgical_response(risk_score, diff_snippet, impacted_callers, shap_reasons)
@@ -498,6 +558,9 @@ def generate_surgical_pytest(
             fallback=True,
             reason=f"NVIDIA NIM unavailable ({exc.__class__.__name__}) — used offline fallback",
             raw_response=fallback_text,
+            target_source=target_source,
+            target_module_name=target_module_name,
+            run_tests=run_tests,
         )
 
 
@@ -539,6 +602,7 @@ if __name__ == "__main__":
         diff_snippet=sample_diff,
         impacted_callers=sample_callers,
         shap_reasons=sample_shap,
+        run_tests=True,
     )
     print(f"Invoked : {high_result['invoked']} (fallback={high_result.get('fallback')})")
     print(f"Model   : {high_result.get('model')}")
