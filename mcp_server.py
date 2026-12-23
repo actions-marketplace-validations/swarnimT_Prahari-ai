@@ -22,7 +22,8 @@ from ast_graph import build_call_graph, get_blast_radius, get_top_critical_nodes
 from nim_agent import generate_surgical_pytest
 from risk_engine import BRANCH_NODE_TYPES, build_feature_dataset, train_and_score
 
-REMOTE_URL_PREFIXES = ("http://", "https://", "git@", "ssh://")
+REMOTE_URL_PREFIXES = ("http://", "https://")
+BLOCKED_URL_PREFIXES = ("ssh://", "git@", "file://", "ext::")
 DIFF_FILE_HEADER_RE = re.compile(r"^\+\+\+\s+(?:b/)?(.+\.py)$", re.MULTILINE)
 DEFAULT_MCP_NIM_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
@@ -43,11 +44,15 @@ mcp = FastMCP(
 def _resolve_repo_path(repo_url: str) -> Iterator[Path]:
     """Resolve a local path or shallow-clone a remote Git URL into a temporary directory."""
     raw = (repo_url or ".").strip()
+    if raw.startswith(BLOCKED_URL_PREFIXES):
+        raise ValueError(f"Unsupported repository URL scheme: {raw}")
+    if raw.startswith("-"):
+        raise ValueError("Invalid repository path or URL.")
     if raw.startswith(REMOTE_URL_PREFIXES):
         with tempfile.TemporaryDirectory(prefix="prahari_mcp_repo_") as tmp_dir:
             clone_target = Path(tmp_dir) / "repo"
             proc = subprocess.run(
-                ["git", "clone", "--depth", "10", raw, str(clone_target)],
+                ["git", "clone", "--depth", "10", "--", raw, str(clone_target)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

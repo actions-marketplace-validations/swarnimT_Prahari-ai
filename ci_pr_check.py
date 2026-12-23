@@ -449,6 +449,7 @@ def run_ci_check(
         threshold=threshold,
         target_source=target_source,
         target_module_name=target_module_name,
+        run_tests=True,
     )
 
     total_ms = (time.perf_counter() - t_start) * 1000.0
