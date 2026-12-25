@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import gc
 import os
 import time
@@ -112,12 +111,12 @@ def health_check() -> dict[str, str]:
         "for changed Python files or diffs."
     ),
 )
-async def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
+def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
     """Analyze pull-request regression risk, AST call-graph blast radius, and targeted pytest generation."""
     t_total_start = time.perf_counter()
 
     try:
-        analysis = await analyze_pr_regression_risk(
+        analysis = analyze_pr_regression_risk(
             repo_url=payload.repo_url or ".",
             changed_files=payload.changed_files,
             diff_text=payload.diff_text,
@@ -135,8 +134,7 @@ async def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
         f"# Changed files: {', '.join(payload.changed_files or []) or 'none'}\n"
         f"# Impacted callers: {analysis['blast_radius_count']}"
     )
-    nim_result = await asyncio.to_thread(
-        generate_surgical_pytest,
+    nim_result = generate_surgical_pytest(
         risk_score=analysis["risk_score"],
         diff_snippet=diff_snippet,
         impacted_callers=analysis["impacted_functions"],

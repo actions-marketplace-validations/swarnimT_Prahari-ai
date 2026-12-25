@@ -12,22 +12,7 @@ from typing import Any
 
 import networkx as nx
 
-SKIP_DIRS: frozenset[str] = frozenset(
-    {
-        "venv",
-        ".venv",
-        "env",
-        ".env",
-        "site-packages",
-        "dist-packages",
-        ".git",
-        "__pycache__",
-        "node_modules",
-        ".tox",
-        "dist",
-        "build",
-    }
-)
+SKIP_DIRS: frozenset[str] = frozenset({"venv", ".git", "__pycache__"})
 
 
 def scan_python_files(target_dir: str | Path, max_files: int | None = None) -> list[Path]:

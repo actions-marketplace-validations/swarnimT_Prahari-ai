@@ -66,7 +66,6 @@ def mine_git_history(repo_path: str | Path) -> list[dict[str, Any]]:
         encoding="utf-8",
         errors="replace",
         check=True,
-        timeout=30,
     )
 
     raw_commits: list[dict[str, Any]] = []
@@ -149,7 +148,6 @@ def compute_recent_file_churn(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=30,
     )
     if result.returncode != 0:
         return {"total_commit_touches": 0, "total_lines_modified": 0, "per_file": per_file}
@@ -178,12 +176,9 @@ def compute_recent_file_churn(
     }
 
 
-def _compute_file_ast_metrics(
-    repo_path: Path,
-    precomputed_graph: nx.DiGraph | None = None,
-) -> dict[str, dict[str, Any]]:
+def _compute_file_ast_metrics(repo_path: Path) -> dict[str, dict[str, Any]]:
     """Compute per-file AST blast radius, function count, and branch count."""
-    graph = precomputed_graph if precomputed_graph is not None else build_call_graph(repo_path, max_files=300)[0]
+    graph, _ = build_call_graph(repo_path)
 
     file_nodes: dict[str, list[str]] = defaultdict(list)
     for node_id in graph.nodes:
@@ -286,14 +281,11 @@ def _augment_synthetic_commits(df: pd.DataFrame, target_rows: int = SYNTHETIC_TA
     return pd.concat([real_df, synthetic_df], ignore_index=True)
 
 
-def build_feature_dataset(
-    repo_path: str | Path,
-    precomputed_graph: nx.DiGraph | None = None,
-) -> tuple[pd.DataFrame, int]:
+def build_feature_dataset(repo_path: str | Path) -> tuple[pd.DataFrame, int]:
     """Fuse mined Git history with AST blast-radius and complexity metrics."""
     root = Path(repo_path).resolve()
     commits = mine_git_history(root)
-    file_metrics = _compute_file_ast_metrics(root, precomputed_graph=precomputed_graph)
+    file_metrics = _compute_file_ast_metrics(root)
 
     rows: list[dict[str, Any]] = []
     for commit in commits:
@@ -461,7 +453,6 @@ def train_and_score(
         learning_rate=0.05,
         num_leaves=15,
         min_child_samples=5,
-        n_jobs=1,
         random_state=42,
         verbose=-1,
     )

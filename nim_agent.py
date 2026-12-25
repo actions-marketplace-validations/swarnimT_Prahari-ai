@@ -484,7 +484,7 @@ def generate_surgical_pytest(
     )
 
     model = resolved_model
-    client = OpenAI(base_url=NVIDIA_NIM_BASE_URL, api_key=resolved_api_key, timeout=30.0)
+    client = OpenAI(base_url=NVIDIA_NIM_BASE_URL, api_key=resolved_api_key)
     try:
         completion = client.chat.completions.create(
             model=model,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import gc
 import os
 import re
@@ -70,7 +69,7 @@ def _resolve_repo_path(repo_url: str) -> Iterator[Path]:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=30,
+                timeout=60,
             )
             if proc.returncode != 0:
                 raise ValueError(
@@ -107,13 +106,61 @@ def _parse_diff_stats(diff_text: str | None) -> tuple[int, int, list[str]]:
     return added, deleted, sorted(set(files))
 
 
-def _analyze_pr_regression_risk_sync(
-    repo_url: str = ".",
-    changed_files: list[str] | None = None,
-    diff_text: str | None = None,
-    target_function: str | None = None,
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Analyze PR Regression Risk",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
+def analyze_pr_regression_risk(
+    repo_url: Annotated[
+        str,
+        Field(
+            description=(
+                "Local filesystem path to a Python Git repository (default '.') or a remote "
+                "HTTPS/SSH Git repository URL (e.g. 'https://github.com/owner/repo.git') to shallow-clone and analyze."
+            )
+        ),
+    ] = ".",
+    changed_files: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "Optional list of changed Python file paths relative to the repository root "
+                "(e.g. ['src/auth.py', 'src/db.py']) whose functions should be traced for upstream blast radius."
+            )
+        ),
+    ] = None,
+    diff_text: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional unified git diff text for the pull request. Used to count added/deleted lines "
+                "and automatically extract changed .py file paths if changed_files is omitted."
+            )
+        ),
+    ] = None,
+    target_function: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional specific function node ID to analyze (formatted as 'relative_file.py::function_name', "
+                "e.g. 'ast_graph.py::_resolve_target'). Auto-selects the highest-blast-radius function if omitted."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
-    """Synchronous implementation of PR regression risk analysis."""
+    """Calculate Python AST call-graph blast radius and LightGBM/SHAP regression risk score.
+
+    Args:
+        repo_url: Local repository path (default ".") or remote GitHub repository URL.
+        changed_files: Optional list of changed .py file paths relative to repo root.
+        diff_text: Optional unified git diff snippet for the pull request.
+        target_function: Optional function node ID (e.g. "ast_graph.py::_resolve_target").
+    """
     t_start = time.perf_counter()
 
     with _resolve_repo_path(repo_url) as repo_dir:
@@ -156,7 +203,7 @@ def _analyze_pr_regression_risk_sync(
         ast_ms = round((time.perf_counter() - t_ast) * 1000.0, 2)
 
         t_ml = time.perf_counter()
-        df, real_commits = build_feature_dataset(repo_dir, precomputed_graph=graph)
+        df, real_commits = build_feature_dataset(repo_dir)
         real_rows = df[~df["is_synthetic"]] if "is_synthetic" in df else df
         sample_row = (real_rows.iloc[[-1]] if not real_rows.empty else df.iloc[[0]]).copy()
 
@@ -221,63 +268,6 @@ def _analyze_pr_regression_risk_sync(
 
 @mcp.tool(
     annotations=ToolAnnotations(
-        title="Analyze PR Regression Risk",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
-    )
-)
-async def analyze_pr_regression_risk(
-    repo_url: Annotated[
-        str,
-        Field(
-            description=(
-                "Local filesystem path to a Python Git repository (default '.') or a remote "
-                "HTTPS/HTTP Git repository URL (e.g. 'https://github.com/owner/repo.git') to shallow-clone and analyze."
-            )
-        ),
-    ] = ".",
-    changed_files: Annotated[
-        list[str] | None,
-        Field(
-            description=(
-                "Optional list of changed Python file paths relative to the repository root "
-                "(e.g. ['src/auth.py', 'src/db.py']) whose functions should be traced for upstream blast radius."
-            )
-        ),
-    ] = None,
-    diff_text: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Optional unified git diff text for the pull request. Used to count added/deleted lines "
-                "and automatically extract changed .py file paths if changed_files is omitted."
-            )
-        ),
-    ] = None,
-    target_function: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Optional specific function node ID to analyze (formatted as 'relative_file.py::function_name', "
-                "e.g. 'ast_graph.py::_resolve_target'). Auto-selects the highest-blast-radius function if omitted."
-            )
-        ),
-    ] = None,
-) -> dict[str, Any]:
-    """Calculate Python AST call-graph blast radius and LightGBM/SHAP regression risk score."""
-    return await asyncio.to_thread(
-        _analyze_pr_regression_risk_sync,
-        repo_url,
-        changed_files,
-        diff_text,
-        target_function,
-    )
-
-
-@mcp.tool(
-    annotations=ToolAnnotations(
         title="Generate Regression Pytests",
         readOnlyHint=True,
         destructiveHint=False,
@@ -285,7 +275,7 @@ async def analyze_pr_regression_risk(
         openWorldHint=True,
     )
 )
-async def generate_regression_pytests(
+def generate_regression_pytests(
     risk_score: Annotated[
         float,
         Field(
@@ -340,8 +330,7 @@ async def generate_regression_pytests(
         nvidia_api_key: Optional NVIDIA NIM API key (falls back to NVIDIA_API_KEY env var).
         model: NVIDIA NIM model ID (default "nvidia/nemotron-3.5-lightning-30b-a3b").
     """
-    result = await asyncio.to_thread(
-        generate_surgical_pytest,
+    result = generate_surgical_pytest(
         risk_score=risk_score,
         diff_snippet=diff_snippet,
         impacted_callers=impacted_callers,
