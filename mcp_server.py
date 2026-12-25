@@ -20,9 +20,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ast_graph import build_call_graph, get_blast_radius, get_top_critical_nodes
+from ast_graph import build_call_graph, get_blast_radius, get_blast_radius_details, get_top_critical_nodes
 from nim_agent import generate_surgical_pytest
-from risk_engine import BRANCH_NODE_TYPES, build_feature_dataset, train_and_score
+from risk_engine import (
+    BRANCH_NODE_TYPES,
+    build_feature_dataset,
+    compute_recent_file_churn,
+    train_and_score,
+)
 
 REMOTE_URL_PREFIXES = ("http://", "https://")
 BLOCKED_URL_PREFIXES = ("ssh://", "git@", "file://", "ext::")
@@ -234,7 +239,10 @@ async def analyze_pr_regression_risk(
         Field(
             description=(
                 "Local filesystem path to a Python Git repository (default '.') or a remote "
-                "HTTPS/HTTP Git repository URL (e.g. 'https://github.com/owner/repo.git') to shallow-clone and analyze."
+                "HTTPS/HTTP Git repository URL (e.g. 'https://github.com/owner/repo.git'). "
+                "Constraints: only 'http://', 'https://', or local directories are allowed "
+                "('ssh://', 'git@', 'file://', 'ext::', and leading '-' flags are rejected). "
+                "Remote clones use --depth 10 with a 30s timeout and scan up to 300 .py files."
             )
         ),
     ] = ".",
@@ -243,7 +251,8 @@ async def analyze_pr_regression_risk(
         Field(
             description=(
                 "Optional list of changed Python file paths relative to the repository root "
-                "(e.g. ['src/auth.py', 'src/db.py']) whose functions should be traced for upstream blast radius."
+                "(e.g. ['src/auth.py', 'src/db.py']). Format: forward-slash relative paths ending in '.py'; "
+                "default None (auto-extracts from diff_text or auto-selects the #1 critical function)."
             )
         ),
     ] = None,
@@ -251,8 +260,9 @@ async def analyze_pr_regression_risk(
         str | None,
         Field(
             description=(
-                "Optional unified git diff text for the pull request. Used to count added/deleted lines "
-                "and automatically extract changed .py file paths if changed_files is omitted."
+                "Optional unified git diff text for the pull request (e.g. '+++ b/app.py\\n+def f():...'). "
+                "Used to count added/deleted lines and extract changed '.py' paths when changed_files is None. "
+                "Default None."
             )
         ),
     ] = None,
@@ -260,13 +270,39 @@ async def analyze_pr_regression_risk(
         str | None,
         Field(
             description=(
-                "Optional specific function node ID to analyze (formatted as 'relative_file.py::function_name', "
-                "e.g. 'ast_graph.py::_resolve_target'). Auto-selects the highest-blast-radius function if omitted."
+                "Optional function node ID to analyze, formatted strictly as 'relative_file.py::function_name' "
+                "(e.g. 'ast_graph.py::_resolve_target'). Default None (auto-selects the highest-blast-radius "
+                "function, or aggregates all functions in changed_files)."
             )
         ),
     ] = None,
 ) -> dict[str, Any]:
-    """Calculate Python AST call-graph blast radius and LightGBM/SHAP regression risk score."""
+    """Analyze Python PR regression risk, AST call-graph blast radius, and SHAP drivers.
+
+    Use this read-only analysis tool FIRST to inspect a repository or PR diff before deciding
+    whether to generate tests with `generate_regression_pytests`. Does not call any LLM.
+
+    Returns:
+        dict with keys:
+        - `repo` (str): Resolved repo_url or path.
+        - `files_scanned` (int): Number of .py files parsed (capped at 300; skips venv/.venv/site-packages/.git/__pycache__/node_modules).
+        - `real_commits` (int): Real .py commits mined from git history (augmented to 80 rows if < 30).
+        - `risk_score` (float): Predicted regression risk percentage in [0.0, 100.0].
+        - `risk_level` (str): 'low' (<40), 'moderate' (40-69.9), or 'high' (>=70).
+        - `should_generate_tests` (bool): True when risk_score >= 70.0.
+        - `validation_accuracy` (float) & `validation_roc_auc` (float | None): Model validation metrics.
+        - `shap_reasons` (list[str]): Top 3 human-readable feature attribution drivers.
+        - `selected_target` (str | None): Primary analyzed node ID ('file.py::func').
+        - `impacted_functions` (list[str]): Sorted transitive upstream caller node IDs.
+        - `blast_radius_count` (int), `total_functions` (int), `total_call_edges` (int).
+        - `latencies_ms` (dict): {'ast_ms', 'ml_ms', 'total_ms'}.
+
+    Errors & Timeouts:
+        - ValueError: Unsupported URL scheme ('ssh://', 'git@', 'file://', 'ext::'), leading '-',
+          git clone failure/30s timeout, or `target_function` not found in the AST call graph.
+        - FileNotFoundError: Local `repo_url` directory does not exist.
+        - subprocess.TimeoutExpired: Git history mining exceeds 30s.
+    """
     return await asyncio.to_thread(
         _analyze_pr_regression_risk_sync,
         repo_url,
@@ -289,56 +325,88 @@ async def generate_regression_pytests(
     risk_score: Annotated[
         float,
         Field(
-            description="Predicted regression risk percentage (0.0 to 100.0) returned by analyze_pr_regression_risk."
+            description=(
+                "Predicted regression risk percentage in [0.0, 100.0] returned by `analyze_pr_regression_risk` "
+                "(e.g. 84.5). Required."
+            )
         ),
     ],
     diff_snippet: Annotated[
         str,
         Field(
-            description="Unified git diff snippet or concise summary of the modified Python code to cover with edge-case tests."
+            description=(
+                "Unified git diff snippet or concise code summary of the modified Python code to cover with "
+                "edge-case tests (e.g. '--- a/db.py\\n+++ b/db.py\\n...'). Required."
+            )
         ),
     ],
     impacted_callers: Annotated[
         list[str],
         Field(
-            description="List of impacted upstream caller node IDs (e.g. ['service.py::process_order']) from the AST blast-radius graph."
+            description=(
+                "List of impacted upstream caller node IDs formatted as 'file.py::function_name' "
+                "(e.g. ['service.py::process_order']) from `analyze_pr_regression_risk`. Required; may be empty []."
+            )
         ),
     ],
     shap_reasons: Annotated[
         list[str],
         Field(
-            description="Top feature attribution risk drivers (e.g. '+28.5% risk: high AST blast radius') explaining the risk score."
+            description=(
+                "Top feature attribution risk drivers from `analyze_pr_regression_risk` "
+                "(e.g. ['+28.5% risk: high AST blast radius']). Required; may be empty []."
+            )
         ),
     ],
     threshold: Annotated[
         float,
         Field(
-            description="Minimum risk percentage required to invoke NVIDIA NIM (default 70.0; below threshold returns immediately with 0 LLM tokens spent)."
+            description=(
+                "Minimum risk percentage in [0.0, 100.0] required to invoke NVIDIA NIM (default 70.0). "
+                "When `risk_score < threshold`, returns immediately in <1ms with `invoked=False` and 0 LLM tokens spent."
+            )
         ),
     ] = 70.0,
     nvidia_api_key: Annotated[
         str | None,
         Field(
-            description="Optional NVIDIA NIM API key. Falls back to the NVIDIA_API_KEY environment variable or offline fallback if omitted."
+            description=(
+                "Optional NVIDIA NIM API key (e.g. 'nvapi-...'). Default None (falls back to `NVIDIA_API_KEY` env var, "
+                "or deterministic offline fallback if missing/unauthorized)."
+            )
         ),
     ] = None,
     model: Annotated[
         str,
         Field(
-            description="NVIDIA NIM model identifier used for surgical pytest generation (default 'nvidia/nemotron-3.5-lightning-30b-a3b')."
+            description=(
+                "NVIDIA NIM model identifier for surgical pytest synthesis "
+                "(default 'nvidia/nemotron-3.5-lightning-30b-a3b')."
+            )
         ),
     ] = DEFAULT_MCP_NIM_MODEL,
 ) -> dict[str, Any]:
     """Generate targeted pytest edge-case tests via threshold-gated NVIDIA NIM for high-risk PRs.
 
-    Args:
-        risk_score: Regression risk percentage (0-100) from analyze_pr_regression_risk.
-        diff_snippet: Unified git diff or summary of modified code.
-        impacted_callers: List of upstream caller node IDs from the AST blast-radius graph.
-        shap_reasons: Top SHAP risk drivers explaining the predicted risk score.
-        threshold: Minimum risk score required to invoke NVIDIA NIM (default 70.0).
-        nvidia_api_key: Optional NVIDIA NIM API key (falls back to NVIDIA_API_KEY env var).
-        model: NVIDIA NIM model ID (default "nvidia/nemotron-3.5-lightning-30b-a3b").
+    Use this tool ONLY after `analyze_pr_regression_risk` when `risk_score >= threshold` (default 70.0).
+    In hosted MCP mode, generated code is syntax-checked via `ast.parse` without executing untrusted code.
+
+    Returns:
+        dict with keys:
+        - `invoked` (bool): False if `risk_score < threshold` (0 tokens spent); True otherwise.
+        - `reason` (str): Gate decision, live NIM status, or fallback/validation explanation.
+        - `pytest_code` (str | None): Validated Python pytest source code, or None if skipped/discarded.
+        - `model` (str, when invoked): Model identifier used.
+        - `fallback` (bool, when invoked): True if offline fallback was used (missing/rejected key or API error).
+        - `validated` (bool, when invoked): True if syntax/execution validation passed.
+        - `validation_status` (str, when invoked): 'syntax_valid', 'passed', 'assertion_failure', or 'discarded'.
+        - `self_healed` (bool, when invoked): True if 1 automatic NIM retry fixed a syntax/collection crash.
+        - `raw_response` (str, when invoked): 2-sentence blast-radius warning + generated test block.
+
+    Errors & Timeouts:
+        - Never raises on missing/invalid `nvidia_api_key`, HTTP 401/403/410, or 30s NVIDIA NIM API timeout:
+          gracefully falls back to deterministic offline pytest synthesis (`fallback=True`).
+        - If generated code fails `ast.parse` even after 1 self-heal retry, `pytest_code` is discarded (`None`).
     """
     result = await asyncio.to_thread(
         generate_surgical_pytest,
@@ -352,6 +420,193 @@ async def generate_regression_pytests(
     )
     log_peak_memory("mcp_generate_pytests")
     return result
+
+
+def _get_function_blast_radius_sync(
+    repo_url: str = ".",
+    target_function: str | None = None,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Synchronous pure-AST blast-radius lookup without Git mining or LightGBM."""
+    t_start = time.perf_counter()
+    clamped_top_n = max(1, min(int(top_n), 25))
+
+    with _resolve_repo_path(repo_url) as repo_dir:
+        graph, files_scanned = build_call_graph(repo_dir, max_files=300)
+        top_critical = get_top_critical_nodes(graph, top_n=clamped_top_n)
+
+        selected = (target_function or "").strip() or (top_critical[0][0] if top_critical else None)
+        if target_function and selected not in graph:
+            raise ValueError(f"Target function '{selected}' not found in repository call graph.")
+
+        details = get_blast_radius_details(graph, selected) if selected else {
+            "target": None,
+            "direct_callers": [],
+            "transitive_callers": [],
+            "all_callers": [],
+            "high_confidence_callers": [],
+            "uncertain_callers": [],
+            "max_depth": 0,
+            "edge_details": [],
+        }
+
+    gc.collect()
+    return {
+        "repo": repo_url,
+        "files_scanned": files_scanned,
+        "total_functions": graph.number_of_nodes(),
+        "total_call_edges": graph.number_of_edges(),
+        "selected_target": selected,
+        "top_critical_functions": [
+            {"function_id": fn, "blast_radius": br} for fn, br in top_critical
+        ],
+        "direct_callers": details["direct_callers"],
+        "transitive_callers": details["transitive_callers"],
+        "high_confidence_callers": details["high_confidence_callers"],
+        "uncertain_callers": details["uncertain_callers"],
+        "max_depth": details["max_depth"],
+        "edge_details": details["edge_details"][:30],
+        "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+    }
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Get Function Blast Radius",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
+async def get_function_blast_radius(
+    repo_url: Annotated[
+        str,
+        Field(
+            description=(
+                "Local filesystem path to a Python repository (default '.') or a remote HTTPS/HTTP Git URL "
+                "(e.g. 'https://github.com/owner/repo.git'). Constraints: 'ssh://', 'git@', 'file://', 'ext::', "
+                "and leading '-' flags are rejected; remote clones use --depth 10 with a 30s timeout and scan up to 300 .py files."
+            )
+        ),
+    ] = ".",
+    target_function: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional function node ID formatted strictly as 'relative_file.py::function_name' "
+                "(e.g. 'ast_graph.py::_resolve_target'). Default None (auto-selects the #1 highest-impact function)."
+            )
+        ),
+    ] = None,
+    top_n: Annotated[
+        int,
+        Field(
+            description="Number of top critical functions to rank by upstream caller count, clamped to [1, 25] (default 5)."
+        ),
+    ] = 5,
+) -> dict[str, Any]:
+    """Inspect hop-by-hop AST call-graph callers and edge confidence without running ML scoring.
+
+    Use this lightweight structural tool instead of `analyze_pr_regression_risk` when you only need
+    call-graph topology (direct 1-hop vs. transitive callers, edge confidence, or top critical functions)
+    without Git churn mining or LightGBM risk scoring.
+
+    Returns:
+        dict with keys:
+        - `repo` (str), `files_scanned` (int), `total_functions` (int), `total_call_edges` (int).
+        - `selected_target` (str | None): Inspected function node ID.
+        - `top_critical_functions` (list[dict]): Top-N functions with `function_id` and `blast_radius`.
+        - `direct_callers` (list[str]) & `transitive_callers` (list[str]).
+        - `high_confidence_callers` (list[str]) & `uncertain_callers` (list[str]).
+        - `max_depth` (int), `edge_details` (list[dict], capped at 30), `latency_ms` (float).
+
+    Errors & Timeouts:
+        - ValueError: Unsupported URL scheme, leading '-', 30s git clone failure/timeout, or `target_function` not found.
+        - FileNotFoundError: Local `repo_url` directory does not exist.
+    """
+    return await asyncio.to_thread(_get_function_blast_radius_sync, repo_url, target_function, top_n)
+
+
+def _get_file_churn_metrics_sync(
+    repo_url: str = ".",
+    file_paths: list[str] | None = None,
+    max_commits: int = 30,
+) -> dict[str, Any]:
+    """Synchronous pure-git recent file churn lookup without AST or LightGBM."""
+    t_start = time.perf_counter()
+    clamped_commits = max(1, min(int(max_commits), 200))
+    clean_paths = [p.strip().replace("\\", "/") for p in (file_paths or []) if p.strip()]
+
+    with _resolve_repo_path(repo_url) as repo_dir:
+        churn = compute_recent_file_churn(repo_dir, clean_paths, max_commits=clamped_commits)
+
+    return {
+        "repo": repo_url,
+        "max_commits": clamped_commits,
+        "files_requested": clean_paths,
+        "total_commit_touches": churn["total_commit_touches"],
+        "total_lines_modified": churn["total_lines_modified"],
+        "per_file": churn["per_file"],
+        "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+    }
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Get File Churn Metrics",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
+async def get_file_churn_metrics(
+    file_paths: Annotated[
+        list[str],
+        Field(
+            description=(
+                "List of repository-relative file paths using forward slashes (e.g. ['ast_graph.py', 'risk_engine.py']). "
+                "Required; non-empty list."
+            )
+        ),
+    ],
+    repo_url: Annotated[
+        str,
+        Field(
+            description=(
+                "Local filesystem path to a Git repository (default '.') or a remote HTTPS/HTTP Git URL. "
+                "Constraints: 'ssh://', 'git@', 'file://', 'ext::', and leading '-' flags are rejected; "
+                "remote clones use --depth 10 with a 30s timeout."
+            )
+        ),
+    ] = ".",
+    max_commits: Annotated[
+        int,
+        Field(
+            description="Number of recent commits to inspect via `git log`, clamped to [1, 200] (default 30)."
+        ),
+    ] = 30,
+) -> dict[str, Any]:
+    """Retrieve recent Git commit frequency and line-modification churn for specific files.
+
+    Use this lightweight Git-history tool to spot high-churn hotspots before running full AST + ML scoring.
+    Skips AST parsing and LightGBM completely.
+
+    Returns:
+        dict with keys:
+        - `repo` (str), `max_commits` (int), `files_requested` (list[str]).
+        - `total_commit_touches` (int): Total commits touching the requested files.
+        - `total_lines_modified` (int): Total added + deleted lines across those commits.
+        - `per_file` (dict[str, dict]): Per-file `{'commits': int, 'lines_modified': int}`.
+        - `latency_ms` (float).
+
+    Errors & Timeouts:
+        - ValueError: Unsupported URL scheme, leading '-', or 30s git clone failure/timeout.
+        - FileNotFoundError: Local `repo_url` directory does not exist.
+        - subprocess.TimeoutExpired: `git log` subprocess exceeds 30s.
+    """
+    return await asyncio.to_thread(_get_file_churn_metrics_sync, repo_url, file_paths, max_commits)
 
 
 @mcp.resource("prahari://docs/architecture")
