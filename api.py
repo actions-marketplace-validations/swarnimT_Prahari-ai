@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import time
 from collections.abc import AsyncIterator
@@ -12,8 +13,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from mcp_server import analyze_pr_regression_risk, mcp
+from mcp_server import analyze_pr_regression_risk, log_peak_memory, mcp
 from nim_agent import generate_surgical_pytest
+
+log_peak_memory("startup")
 
 RENDER_SERVER_URL = os.getenv("PRAHARI_PUBLIC_URL", "https://prahari-ai-zkxe.onrender.com").strip()
 
@@ -145,6 +148,8 @@ def analyze_pr(payload: AnalyzeRequest) -> dict[str, Any]:
     latencies = dict(analysis["latencies_ms"])
     latencies["nim_ms"] = nim_ms
     latencies["total_ms"] = total_ms
+    gc.collect()
+    log_peak_memory("api_analyze_post_gc")
 
     return {
         "status": "ok",
