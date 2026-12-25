@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import gc
+import os
 import re
 import subprocess
 import tempfile
@@ -26,6 +27,17 @@ REMOTE_URL_PREFIXES = ("http://", "https://")
 BLOCKED_URL_PREFIXES = ("ssh://", "git@", "file://", "ext::")
 DIFF_FILE_HEADER_RE = re.compile(r"^\+\+\+\s+(?:b/)?(.+\.py)$", re.MULTILINE)
 DEFAULT_MCP_NIM_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+
+def log_peak_memory(label: str) -> None:
+    """Log peak RSS memory in MB on Linux/Render using stdlib resource."""
+    if os.name == "posix":
+        import resource  # noqa: PLC0415 - POSIX only
+
+        peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    else:
+        peak_mb = 0.0
+    print(f"[MEM] {label}: peak={peak_mb:.1f} MB", flush=True)
 
 mcp = FastMCP(
     "Prahari AI",
@@ -227,7 +239,9 @@ def analyze_pr_regression_risk(
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     risk_level = "high" if risk_score >= 70.0 else ("moderate" if risk_score >= 40.0 else "low")
     roc_auc = ml_results["roc_auc"]
+    log_peak_memory("mcp_analyze_pre_gc")
     gc.collect()
+    log_peak_memory("mcp_analyze_post_gc")
 
     return {
         "repo": repo_url,
@@ -316,7 +330,7 @@ def generate_regression_pytests(
         nvidia_api_key: Optional NVIDIA NIM API key (falls back to NVIDIA_API_KEY env var).
         model: NVIDIA NIM model ID (default "nvidia/nemotron-3.5-lightning-30b-a3b").
     """
-    return generate_surgical_pytest(
+    result = generate_surgical_pytest(
         risk_score=risk_score,
         diff_snippet=diff_snippet,
         impacted_callers=impacted_callers,
@@ -325,6 +339,8 @@ def generate_regression_pytests(
         api_key=nvidia_api_key,
         model=model,
     )
+    log_peak_memory("mcp_generate_pytests")
+    return result
 
 
 @mcp.resource("prahari://docs/architecture")
