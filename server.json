@@ -6,6 +6,11 @@
   "websiteUrl": "https://github.com/swarnimT/Prahari-ai",
   "icons": [
     {
+      "src": "https://raw.githubusercontent.com/swarnimT/Prahari-ai/main/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"]
+    },
+    {
       "src": "https://raw.githubusercontent.com/swarnimT/Prahari-ai/main/assets/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": ["any"]
